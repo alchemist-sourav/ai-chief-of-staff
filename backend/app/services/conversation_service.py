@@ -1,5 +1,6 @@
 import logging
 from typing import List, Optional, Dict, Any
+from fastapi import HTTPException, status
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -30,7 +31,7 @@ class ConversationService:
             conversation = result.scalars().first()
             if conversation:
                 return conversation
-            logger.warning(f"Conversation {conversation_id} not found for user {user_id}. Creating new.")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
         new_conversation = Conversation(
             user_id=user_id,
@@ -45,6 +46,7 @@ class ConversationService:
     async def add_message(
         session: AsyncSession,
         conversation_id: str,
+        user_id: str,
         sender_role: str,
         content: str,
         model: Optional[str] = None,
@@ -52,6 +54,15 @@ class ConversationService:
         metadata_json: Optional[Dict[str, Any]] = None,
     ) -> Message:
         """Persist a message in the conversation thread."""
+        conv_query = (
+            select(Conversation)
+            .where(and_(Conversation.id == conversation_id, Conversation.user_id == user_id))
+        )
+        conv_result = await session.execute(conv_query)
+        conv = conv_result.scalars().first()
+        if not conv:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
         message = Message(
             conversation_id=conversation_id,
             sender_role=sender_role,
@@ -69,9 +80,22 @@ class ConversationService:
     async def get_conversation_history(
         session: AsyncSession,
         conversation_id: str,
+        user_id: str,
         limit: int = 20,
     ) -> List[Message]:
-        """Fetch the latest messages from a conversation in chronological order."""
+        """Fetch the latest messages from a conversation in chronological order.
+
+        Verifies that the requested conversation belongs to the specified user before retrieving messages.
+        """
+        conv_query = (
+            select(Conversation)
+            .where(and_(Conversation.id == conversation_id, Conversation.user_id == user_id))
+        )
+        conv_result = await session.execute(conv_query)
+        conv = conv_result.scalars().first()
+        if not conv:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
         query = (
             select(Message)
             .where(Message.conversation_id == conversation_id)

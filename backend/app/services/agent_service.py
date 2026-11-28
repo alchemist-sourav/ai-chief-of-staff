@@ -59,10 +59,8 @@ class AgentOrchestrator(GroqAIService):
         request: AgentChatRequest,
     ) -> AgentChatResponse:
         """Execute the multi-turn agent thought-action loop."""
-        client = self._get_client()
-        model_to_use = request.model or self.settings.GROQ_MODEL
 
-        # 1. Retrieve or create conversation session
+        # 1. Validate or create conversation session FIRST (before Groq client init)
         conversation = await ConversationService.get_or_create_conversation(
             session=session,
             user_id=user_id,
@@ -86,6 +84,7 @@ class AgentOrchestrator(GroqAIService):
         history_messages = await ConversationService.get_conversation_history(
             session=session,
             conversation_id=conversation.id,
+            user_id=user_id,
             limit=10,
         )
 
@@ -97,10 +96,15 @@ class AgentOrchestrator(GroqAIService):
         # Append current user prompt
         messages.append({"role": "user", "content": request.message})
 
+        # 3. Instantiate Groq client AFTER ownership validation
+        client = self._get_client()
+        model_to_use = request.model or self.settings.GROQ_MODEL
+
         # Persist user message to database
         user_msg_record = await ConversationService.add_message(
             session=session,
             conversation_id=conversation.id,
+            user_id=user_id,
             sender_role="user",
             content=request.message,
             model=model_to_use,
@@ -261,6 +265,7 @@ class AgentOrchestrator(GroqAIService):
         assistant_msg_record = await ConversationService.add_message(
             session=session,
             conversation_id=conversation.id,
+            user_id=user_id,
             sender_role="assistant",
             content=final_reply,
             model=model_to_use,

@@ -10,7 +10,8 @@ from httpx import AsyncClient, ASGITransport
 from app.models.base import Base
 from app.models.user import User
 from app.core.database import get_db
-from app.core.security import create_access_token
+from app.core.security import create_access_token, hash_password
+from app.core.limiter import limiter, conditional_limiter, sync_limiter_state
 from app.main import app
 
 # Prevent Windows ProactorEventLoop self-pipe race condition with aiosqlite threads
@@ -26,10 +27,15 @@ test_engine = create_async_engine(
     poolclass=StaticPool,
 )
 
+# Known password for test user (used in login tests)
+TEST_USER_PASSWORD = "testpassword123"
+
 
 @pytest_asyncio.fixture(scope="function", autouse=True)
 async def setup_test_db():
     """Create all tables before each test, enforce foreign keys in SQLite, and clean up after."""
+    limiter.enabled = False
+    sync_limiter_state()
     async with test_engine.begin() as conn:
         await conn.exec_driver_sql("PRAGMA foreign_keys = ON;")
         await conn.run_sync(Base.metadata.create_all)
@@ -54,11 +60,12 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
 
 @pytest_asyncio.fixture
 async def test_user(db_session: AsyncSession) -> User:
-    """Create a test user."""
+    """Create a test user with a known password hash."""
     user = User(
         id="test-user-uuid-12345",
         email="test_executive@homingo.ai",
         full_name="Alex Chief",
+        hashed_password=hash_password(TEST_USER_PASSWORD),
         is_active=True,
         preferences={"timezone": "America/New_York"},
     )

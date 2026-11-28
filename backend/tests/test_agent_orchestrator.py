@@ -60,7 +60,9 @@ async def test_normal_conversational_response_without_tools(db_session: AsyncSes
         assert response.conversation_id is not None
 
         # Verify messages persisted in DB
-        messages = await ConversationService.get_conversation_history(db_session, response.conversation_id)
+        messages = await ConversationService.get_conversation_history(
+            db_session, response.conversation_id, user_id=test_user.id
+        )
         assert len(messages) == 2
         assert messages[0].sender_role == "user"
         assert messages[1].sender_role == "assistant"
@@ -375,7 +377,9 @@ async def test_conversation_history_persistence(db_session: AsyncSession, test_u
         res2 = await orchestrator.run(session=db_session, user_id=test_user.id, request=req2)
 
         # Inspect database history
-        messages = await ConversationService.get_conversation_history(db_session, conv_id)
+        messages = await ConversationService.get_conversation_history(
+            db_session, conv_id, user_id=test_user.id
+        )
         assert len(messages) == 4
         assert messages[0].content == "Hello, my name is Alex."
         assert messages[1].content == "Hello! How can I help?"

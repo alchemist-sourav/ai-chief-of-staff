@@ -42,11 +42,28 @@ node_modules/
 .next/
 out/
 
+# Playwright test artifacts
+frontend/playwright-report/
+frontend/test-results/
+frontend/playwright/.cache/
+
 # IDE / OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 
+# Database files and backups
 *.db
 *.sqlite3
+*.db-*
+*_backup_*.db
+chief_of_staff.db*
+*.bak
+
+# TypeScript build cache
+*.tsbuildinfo
+
+# Coverage
+coverage/
+*.lcov

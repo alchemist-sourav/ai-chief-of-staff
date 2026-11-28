@@ -24,6 +24,11 @@ class ConversationRead(BaseModel):
     title: str
     created_at: datetime
     updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ConversationWithMessages(ConversationRead):
     messages: Optional[List[MessageRead]] = None
 
     model_config = ConfigDict(from_attributes=True)

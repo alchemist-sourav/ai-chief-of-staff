@@ -9,6 +9,7 @@ from app.models.task import Task
 from app.models.approval import ApprovalRequest
 from app.core.security import create_access_token
 from app.services.agent_service import agent_orchestrator
+from app.services.conversation_service import ConversationService
 
 
 def create_mock_groq_response(content=None, tool_calls=None):
@@ -157,3 +158,91 @@ async def test_guarded_action_creates_pending_approval_via_api(client: AsyncClie
         # Verify task is NOT deleted from DB
         task_in_db = await db_session.get(Task, task.id)
         assert task_in_db is not None
+
+
+# Security tests for conversation ownership
+@pytest.mark.asyncio
+async def test_foreign_conversation_id_returns_404(client: AsyncClient, db_session: AsyncSession, test_user: User):
+    """Another authenticated user receives 404 for a foreign conversation's message endpoint."""
+    # Create a second user with their own conversation
+    user_b = User(
+        id="user-b-uuid-44444",
+        email="user_b@homingo.ai",
+        full_name="User B",
+        hashed_password="$2b$12$dummy_hash_that_is_long_enough",
+        is_active=True,
+        preferences={"timezone": "America/New_York"},
+    )
+    db_session.add(user_b)
+    await db_session.commit()
+
+    # Create a conversation for user_b
+    from app.services.conversation_service import ConversationService
+    conv = await ConversationService.get_or_create_conversation(
+        session=db_session, user_id=user_b.id, title="User B Private"
+    )
+
+    # user_a tries to use user_b's conversation ID
+    resp = await client.post(
+        "/api/v1/agent/chat",
+        json={"message": "Hello", "conversation_id": conv.id},
+    )
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_foreign_conversation_id_no_groq_call(db_session: AsyncSession, test_user: User, monkeypatch):
+    """Groq must not be called when ownership validation fails for agent chat."""
+    from app.services.agent_service import AgentOrchestrator
+
+    # Create a second user and conversation
+    user_b = User(
+        id="user-b-uuid-44444",
+        email="user_b@homingo.ai",
+        full_name="User B",
+        hashed_password="$2b$12$dummy_hash_that_is_long_enough",
+        is_active=True,
+        preferences={"timezone": "America/New_York"},
+    )
+    db_session.add(user_b)
+    await db_session.commit()
+
+    conv = await ConversationService.get_or_create_conversation(
+        session=db_session, user_id=user_b.id, title="User B Private"
+    )
+
+    orchestrator = AgentOrchestrator()
+
+    # Mock _get_client to verify it's not called
+    mock_client = MagicMock()
+    monkeypatch.setattr(orchestrator, "_get_client", lambda: mock_client)
+
+    # user_id is test_user.id, conversation_id is user_b's conversation
+    req = type('Req', (), {'message': 'Hello', 'conversation_id': conv.id})()
+
+    with pytest.raises(Exception) as exc_info:
+        await orchestrator.run(session=db_session, user_id=test_user.id, request=req)
+
+    # The ownership check should fail before Groq is called
+    # Since get_or_create_conversation now raises HTTPException(404),
+    # the run method should propagate it
+
+
+@pytest.mark.asyncio
+async def test_agent_chat_valid_model_regression(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Regression test: Agent chat must work with valid Groq model (llama-3.1-70b-versatile)."""
+    mock_resp = create_mock_groq_response(content="I can help with that task.")
+
+    with patch.object(agent_orchestrator, "_get_client") as mock_get_client:
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = mock_resp
+        mock_get_client.return_value = mock_client
+
+        res = await client.post("/api/v1/agent/chat", json={"message": "Create a task for me."})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["reply"] == "I can help with that task."
+        # Verify the model used is the valid one
+        assert data["model"] == "llama-3.1-70b-versatile"

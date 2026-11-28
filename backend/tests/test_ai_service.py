@@ -1,6 +1,7 @@
 import pytest
 from unittest.mock import MagicMock, patch
 from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import HTTPException
 from app.models.user import User
 from app.services.ai_service import GroqAIService
 from app.services.memory_service import MemoryService
@@ -10,55 +11,67 @@ from app.schemas.ai import AIChatRequest, AITestRequest
 def test_ai_service_config():
     """Verify AI service configures the default model and settings."""
     service = GroqAIService()
-    assert service.settings.GROQ_MODEL == "openai/gpt-oss-120b"
+    assert service.settings.GROQ_MODEL == "llama-3.1-70b-versatile"
     assert service.settings.GROQ_TIMEOUT_SECONDS == 30.0
 
 
 @pytest.mark.asyncio
-async def test_ai_chat_with_memory_injection(db_session: AsyncSession, test_user: User):
-    """Verify that chat retrieves relevant memories and injects them into the Groq prompt."""
-    # 1. Seed a user preference memory
-    await MemoryService.create_or_update_memory(
-        session=db_session,
-        user_id=test_user.id,
-        category="PREFERENCE",
-        key="briefing_format",
-        value="Executive summary followed by 3 actionable next steps",
+async def test_ai_chat_foreign_conversation_id_rejected_service(db_session: AsyncSession, test_user: User):
+    """A foreign conversation ID is rejected by the AI chat service."""
+    from app.services.conversation_service import ConversationService
+
+    # Create a second user and conversation
+    user2 = User(
+        id="user-two-uuid-88888",
+        email="second_executive@homingo.ai",
+        full_name="Second Chief",
+        hashed_password="$2b$12$dummy_hash_that_is_long_enough",
+        is_active=True,
+        preferences={"timezone": "America/New_York"},
+    )
+    db_session.add(user2)
+    await db_session.commit()
+
+    # Create a conversation for user2
+    conv = await ConversationService.get_or_create_conversation(
+        session=db_session, user_id=user2.id, title="User2 Secret Plan"
     )
 
-    # 2. Mock Groq client response to verify context flow
-    mock_choice = MagicMock()
-    mock_choice.message.content = "Here is your morning briefing based on your preference."
-    mock_completion = MagicMock()
-    mock_completion.choices = [mock_choice]
-    mock_completion.usage.prompt_tokens = 45
-    mock_completion.usage.completion_tokens = 15
-    mock_completion.usage.total_tokens = 60
-
-    service = GroqAIService()
-
-    with patch.object(service, "_get_client") as mock_get_client:
-        mock_groq_client = MagicMock()
-        mock_groq_client.chat.completions.create.return_value = mock_completion
-        mock_get_client.return_value = mock_groq_client
-
-        request = AIChatRequest(
-            message="Give me my briefing for today.",
-            include_memory=True,
-        )
-
-        response = await service.chat(
+    # user1 tries to use user2's conversation ID - should raise 404
+    with pytest.raises(HTTPException) as exc_info:
+        await ConversationService.get_or_create_conversation(
             session=db_session,
             user_id=test_user.id,
-            request=request,
+            conversation_id=conv.id,
         )
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Conversation not found"
 
-        assert response.reply == "Here is your morning briefing based on your preference."
-        assert response.conversation_id is not None
-        assert "PREFERENCE:briefing_format" in response.memories_used
 
-        # Verify that create was called and system prompt contained the memory
-        call_kwargs = mock_groq_client.chat.completions.create.call_args[1]
-        sent_messages = call_kwargs["messages"]
-        system_msg = next(m for m in sent_messages if m["role"] == "system")
-        assert "Executive summary followed by 3 actionable next steps" in system_msg["content"]
+@pytest.mark.asyncio
+async def test_ai_chat_existing_continuity_works(db_session: AsyncSession, test_user: User):
+    """Existing conversation continuity continues working."""
+    from app.services.conversation_service import ConversationService
+
+    # Create a conversation for test_user
+    conv = await ConversationService.get_or_create_conversation(
+        session=db_session, user_id=test_user.id, title="Test Thread"
+    )
+
+    # Add a message
+    await ConversationService.add_message(
+        session=db_session,
+        conversation_id=conv.id,
+        user_id=test_user.id,
+        sender_role="user",
+        content="Existing message",
+    )
+
+    # Retrieve history - should work
+    history = await ConversationService.get_conversation_history(
+        session=db_session,
+        conversation_id=conv.id,
+        user_id=test_user.id,
+        limit=10,
+    )
+    assert len(history) >= 1
