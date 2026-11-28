@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
+import logging
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, get_current_user
 from app.models.user import User
 from app.schemas.agent import AgentChatRequest, AgentChatResponse
@@ -36,7 +37,8 @@ async def agent_chat(
     except HTTPException:
         raise
     except Exception as e:
+        logger.exception("Unexpected error during agent execution")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"An error occurred during agent execution: {str(e)}",
+            detail="An error occurred during agent execution.",
         )

@@ -58,19 +58,3 @@ async def check_db_health() -> bool:
     except Exception as e:
         logger.error(f"Database health check failed: {e}")
         return False
-
-
-async def init_db() -> None:
-    """Create all tables on application startup."""
-    from app.models.base import Base
-    # Import all models to ensure they are registered with Base.metadata
-    from app.models.user import User
-    from app.models.conversation import Conversation
-    from app.models.message import Message
-    from app.models.task import Task
-    from app.models.memory import UserMemory
-    from app.models.approval import ApprovalRequest
-
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    logger.info("Database initialized successfully.")

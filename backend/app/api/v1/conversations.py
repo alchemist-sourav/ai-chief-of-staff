@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, get_current_user
 from app.models.user import User
 from app.services.conversation_service import ConversationService
-from app.schemas.conversation import ConversationRead, MessageRead
+from app.schemas.conversation import ConversationRead, ConversationWithMessages, MessageRead
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
 
@@ -29,13 +29,11 @@ async def get_conversation_messages(
     session: AsyncSession = Depends(get_db),
 ):
     """Retrieve message history for a conversation."""
-    # Verify ownership
+    # Verify ownership and retrieve conversation
     conv = await ConversationService.get_or_create_conversation(
         session=session, user_id=current_user.id, conversation_id=conversation_id
     )
-    if not conv or conv.user_id != current_user.id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
     return await ConversationService.get_conversation_history(
-        session=session, conversation_id=conversation_id, limit=limit
+        session=session, conversation_id=conversation_id, user_id=current_user.id, limit=limit
     )

@@ -1,6 +1,9 @@
 import pytest
 from httpx import AsyncClient
 
+from app import main
+from app.models.base import Base
+
 
 @pytest.mark.asyncio
 async def test_root_health_endpoint(client: AsyncClient):
@@ -21,4 +24,34 @@ async def test_v1_health_endpoint(client: AsyncClient):
     assert response.status_code == 200
     data = response.json()
     assert data["version"] == "0.2.0"
-    assert data["default_model"] == "openai/gpt-oss-120b"
+    assert data["default_model"] == "llama-3.1-70b-versatile"
+
+
+@pytest.mark.asyncio
+async def test_startup_checks_database_without_creating_tables(monkeypatch):
+    checks = []
+
+    async def database_is_available():
+        checks.append(True)
+        return True
+
+    def unexpected_create_all(*args, **kwargs):
+        raise AssertionError("Application startup must not create database tables.")
+
+    monkeypatch.setattr(main, "check_db_health", database_is_available)
+    monkeypatch.setattr(Base.metadata, "create_all", unexpected_create_all)
+
+    async with main.lifespan(main.app):
+        assert checks == [True]
+
+
+@pytest.mark.asyncio
+async def test_startup_fails_when_database_is_unavailable(monkeypatch):
+    async def database_is_unavailable():
+        return False
+
+    monkeypatch.setattr(main, "check_db_health", database_is_unavailable)
+
+    with pytest.raises(RuntimeError, match="Database is unavailable"):
+        async with main.lifespan(main.app):
+            pass

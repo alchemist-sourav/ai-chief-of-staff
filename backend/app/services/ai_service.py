@@ -42,23 +42,28 @@ class GroqAIService:
     def _handle_groq_exception(self, e: Exception) -> HTTPException:
         """Translate Groq SDK exceptions to clean FastAPI HTTPExceptions."""
         if isinstance(e, AuthenticationError):
-            logger.error(f"Groq Auth Error: {e}")
-            return HTTPException(status_code=401, detail=f"Groq API authentication failed: {str(e)}")
+            logger.error("Groq AI authentication failed", exc_info=True)
+            return HTTPException(status_code=503, detail="AI service authentication failed.")
         elif isinstance(e, RateLimitError):
-            logger.warning(f"Groq Rate Limit: {e}")
-            return HTTPException(status_code=429, detail="Groq API rate limit exceeded. Please retry momentarily.")
+            logger.warning("Groq API rate limit exceeded")
+            return HTTPException(status_code=429, detail="AI service rate limit exceeded. Please retry momentarily.")
         elif isinstance(e, APITimeoutError):
-            logger.error(f"Groq Timeout: {e}")
-            return HTTPException(status_code=504, detail=f"Groq API request timed out ({self.settings.GROQ_TIMEOUT_SECONDS}s).")
+            logger.error("Groq API request timed out")
+            return HTTPException(status_code=504, detail="AI service request timed out")
         elif isinstance(e, (APIConnectionError, APIStatusError)):
-            logger.error(f"Groq Connection/Status Error: {e}")
-            return HTTPException(status_code=502, detail=f"Groq API gateway error: {str(e)}")
+            # Log the actual error response from Groq for debugging
+            error_body = getattr(e, 'body', None)
+            if error_body:
+                logger.error(f"Groq API error response: {error_body}")
+            else:
+                logger.error(f"Groq API connection/error: {str(e)}")
+            return HTTPException(status_code=502, detail="AI service gateway error")
         elif isinstance(e, GroqError):
-            logger.error(f"Groq Generic Error: {e}")
-            return HTTPException(status_code=500, detail=f"Groq error: {str(e)}")
+            logger.error("Groq AI error occurred", exc_info=True)
+            return HTTPException(status_code=500, detail="AI service error")
         else:
             logger.exception("Unexpected AI service error")
-            return HTTPException(status_code=500, detail=f"Unexpected AI error: {str(e)}")
+            return HTTPException(status_code=500, detail="Unexpected AI service error")
 
     def test_completion(self, request: AITestRequest) -> AITestResponse:
         """Synchronous/direct completion for health verification and tests (preserves /api/ai/test)."""
@@ -102,15 +107,15 @@ class GroqAIService:
         request: AIChatRequest,
     ) -> AIChatResponse:
         """Multi-turn conversation with memory injection, Groq completion, and history persistence."""
-        client = self._get_client()
-        model_to_use = request.model or self.settings.GROQ_MODEL
 
-        # 1. Get or create conversation thread
+        # 1. Validate or create conversation thread FIRST (before Groq client init)
         conversation = await ConversationService.get_or_create_conversation(
             session=session,
             user_id=user_id,
             conversation_id=request.conversation_id,
         )
+
+        model_to_use = request.model or self.settings.GROQ_MODEL
 
         # 2. Retrieve user memory context if requested
         memory_context = ""
@@ -142,6 +147,7 @@ class GroqAIService:
         history_messages = await ConversationService.get_conversation_history(
             session=session,
             conversation_id=conversation.id,
+            user_id=user_id,
             limit=10,
         )
 
@@ -153,14 +159,8 @@ class GroqAIService:
 
         llm_messages.append({"role": "user", "content": request.message})
 
-        # 6. Persist user message to DB
-        user_msg_record = await ConversationService.add_message(
-            session=session,
-            conversation_id=conversation.id,
-            sender_role="user",
-            content=request.message,
-            model=model_to_use,
-        )
+        # 6. Instantiate Groq client AFTER ownership validation
+        client = self._get_client()
 
         # 7. Call Groq
         try:
@@ -182,10 +182,21 @@ class GroqAIService:
         except Exception as e:
             raise self._handle_groq_exception(e)
 
-        # 8. Persist assistant reply to DB
+        # 8. Persist user message to DB
+        user_msg_record = await ConversationService.add_message(
+            session=session,
+            conversation_id=conversation.id,
+            user_id=user_id,
+            sender_role="user",
+            content=request.message,
+            model=model_to_use,
+        )
+
+        # 9. Persist assistant reply to DB
         assistant_msg_record = await ConversationService.add_message(
             session=session,
             conversation_id=conversation.id,
+            user_id=user_id,
             sender_role="assistant",
             content=reply_text,
             model=model_to_use,

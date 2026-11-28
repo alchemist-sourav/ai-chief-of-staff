@@ -1,10 +1,12 @@
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi.errors import RateLimitExceeded
 
 from app.core.config import get_settings
-from app.core.database import init_db
+from app.core.database import check_db_health
+from app.core.limiter import limiter, rate_limit_exceeded_handler
 from app.api.v1.router import api_v1_router
 from app.api.v1.health import health_check
 from app.api.v1.ai import test_ai_completion
@@ -18,8 +20,11 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan context for startup and shutdown routines."""
-    logger.info("Initializing database tables...")
-    await init_db()
+    logger.info("Checking database connectivity...")
+    if not await check_db_health():
+        raise RuntimeError(
+            "Database is unavailable. Check DATABASE_URL and apply Alembic migrations before starting the API."
+        )
     yield
     logger.info("Shutting down AI Chief of Staff backend.")
 
@@ -31,10 +36,35 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS middleware for Next.js frontend
+# Attach SlowAPI rate limiter state and exception handler
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """Add defensive security headers to all HTTP responses."""
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+    # Enforce HSTS strictly in production environments over HTTPS
+    if settings.is_production:
+        is_https = (
+            request.url.scheme == "https"
+            or (settings.TRUST_PROXY_HEADERS and request.headers.get("x-forwarded-proto") == "https")
+        )
+        if is_https:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+    return response
+
+
+# CORS middleware - use strictly validated origins from settings
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

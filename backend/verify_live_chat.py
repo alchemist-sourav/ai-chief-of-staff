@@ -18,8 +18,30 @@ async def verify_live_chat_and_persistence():
         print("Health status:", res.status_code, res.json())
         assert res.status_code == 200
 
-        # 2. Add Personal Memory
-        print("\n[Step 2] Storing user preference in /api/v1/memory ...")
+        # 2. Register and login to get auth token
+        print("\n[Step 2] Registering test user and logging in...")
+        import uuid
+        test_email = f"verify_test_{uuid.uuid4().hex[:8]}@test.com"
+        register_payload = {
+            "email": test_email,
+            "password": "verifypassword123",
+            "full_name": "Verify User",
+        }
+        reg_res = await client.post("/api/v1/auth/register", json=register_payload)
+        assert reg_res.status_code == 201, f"Register failed: {reg_res.json()}"
+        print("User registered:", reg_res.json()["email"])
+
+        login_payload = {"email": test_email, "password": "verifypassword123"}
+        login_res = await client.post("/api/v1/auth/login", json=login_payload)
+        assert login_res.status_code == 200, f"Login failed: {login_res.json()}"
+        token = login_res.json()["access_token"]
+        print("Login successful, token received")
+
+        # Set auth header for subsequent requests
+        client.headers["Authorization"] = f"Bearer {token}"
+
+        # 3. Add Personal Memory
+        print("\n[Step 3] Storing user preference in /api/v1/memory ...")
         memory_payload = {
             "category": "PREFERENCE",
             "key": "beverage_order",
@@ -29,8 +51,8 @@ async def verify_live_chat_and_persistence():
         print("Memory saved:", mem_res.status_code, mem_res.json()["key"])
         assert mem_res.status_code == 200
 
-        # 3. Test Live Chat with Groq using Memory Injection
-        print("\n[Step 3] Sending prompt to /api/v1/ai/chat with memory injection ...")
+        # 4. Test Live Chat with Groq using Memory Injection
+        print("\n[Step 4] Sending prompt to /api/v1/ai/chat with memory injection ...")
         chat_payload = {
             "message": "I'm stopping by a cafe. What is my exact customary drink order?",
             "include_memory": True,
@@ -45,8 +67,8 @@ async def verify_live_chat_and_persistence():
         assert chat_res.status_code == 200
         assert "Matcha" in chat_data["reply"] or "Oat" in chat_data["reply"]
 
-        # 4. Multi-turn chat persistence in the same conversation
-        print("\n[Step 4] Sending follow-up message to the same conversation thread ...")
+        # 5. Multi-turn chat persistence in the same conversation
+        print("\n[Step 5] Sending follow-up message to the same conversation thread ...")
         conv_id = chat_data["conversation_id"]
         follow_up_payload = {
             "conversation_id": conv_id,
@@ -58,8 +80,8 @@ async def verify_live_chat_and_persistence():
         print(f"Follow-up Reply:\n  -> {chat2_res.json()['reply']}")
         assert chat2_res.status_code == 200
 
-        # 5. Fetch Conversation Messages from DB
-        print(f"\n[Step 5] Fetching stored messages for conversation {conv_id} ...")
+        # 6. Fetch Conversation Messages from DB
+        print(f"\n[Step 6] Fetching stored messages for conversation {conv_id} ...")
         messages_res = await client.get(f"/api/v1/conversations/{conv_id}/messages")
         messages = messages_res.json()
         print(f"Total messages in thread: {len(messages)}")
@@ -67,8 +89,8 @@ async def verify_live_chat_and_persistence():
             print(f"  {i+1}. [{m['sender_role']}] {m['content'][:70]}...")
         assert len(messages) >= 4, "Thread should contain 2 user prompts + 2 assistant replies"
 
-        # 6. Create and List Tasks
-        print("\n[Step 6] Verifying Task management endpoints ...")
+        # 7. Create and List Tasks
+        print("\n[Step 7] Verifying Task management endpoints ...")
         task_res = await client.post("/api/v1/tasks", json={
             "title": "Send weekly briefing to executive team",
             "priority": "HIGH",
@@ -78,6 +100,13 @@ async def verify_live_chat_and_persistence():
         tasks_list = await client.get("/api/v1/tasks")
         print(f"Active tasks count: {len(tasks_list.json())}")
         assert len(tasks_list.json()) >= 1
+
+        # 8. Verify /me endpoint
+        print("\n[Step 8] Verifying /auth/me endpoint ...")
+        me_res = await client.get("/api/v1/auth/me")
+        print("Current user:", me_res.json()["email"])
+        assert me_res.status_code == 200
+        assert me_res.json()["email"] == test_email
 
     print("\n" + "=" * 65)
     print("ALL LIVE END-TO-END FLOWS VERIFIED SUCCESSFULLY!")
