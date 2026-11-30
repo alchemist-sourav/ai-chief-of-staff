@@ -291,7 +291,8 @@ class GmailService:
             logger.warning(f"User {self.user_id} has no connected Gmail account")
             return []
 
-        service, user = result
+        service = result["service"]
+        user = result["user"]
 
         logger.debug(f"User {self.user_id}: retrieve_recent_emails called, max_results={max_results}, query='{query}'")
 
@@ -390,7 +391,8 @@ class GmailService:
         if not result:
             return None
 
-        service, user = result
+        service = result["service"]
+        user = result["user"]
 
         try:
             msg_data = service.users().messages().get(
@@ -492,15 +494,17 @@ class GmailService:
             HTTPException: If the user is not connected, token is invalid,
                            or approval is not found/insufficient.
         """
+        from fastapi import HTTPException, status
+
         result = await self.connect()
         if not result:
-            from fastapi import HTTPException, status
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Gmail account not connected. Please connect your Gmail account first.",
             )
 
-        service, user = result
+        service = result["service"]
+        user = result["user"]
 
         # If approval_id is provided, verify the approval
         if approval_id:
@@ -522,10 +526,13 @@ class GmailService:
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail="Approval request does not belong to this user.",
                     )
-                if approval.status != ApprovalStatus.APPROVED.value:
+                if approval.status not in (
+                    ApprovalStatus.APPROVED.value,
+                    ApprovalStatus.EXECUTING.value,
+                ):
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Approval request is not in APPROVED status. User must approve first.",
+                        detail="Approval request is not in an executable status.",
                     )
 
         try:

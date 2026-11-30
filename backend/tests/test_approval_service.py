@@ -1103,3 +1103,228 @@ async def test_execution_failure_handling(db_session: AsyncSession, test_user: U
     await db_session.refresh(req)
     assert req.status == ApprovalStatus.FAILED.value
     assert req.error_message == "Database lock timeout"
+
+
+# =============================================================================
+# Regression tests for connect() dict unpacking fix
+# =============================================================================
+
+@pytest.mark.asyncio
+async def test_send_email_connect_dict_unpacking_fix(db_session: AsyncSession, test_user: User, monkeypatch):
+    """Regression test: connect() returns a dict; service/user must be extracted by key.
+
+    Previously `service, user = result` unpacked dict keys (strings), causing
+    'str' object has no attribute 'id' when accessing user.id during approval
+    execution of a SEND_EMAIL request.
+    """
+    from datetime import datetime, timezone
+    from app.models.user import User
+    from app.core.security import hash_password
+    from app.services.encryption_service import encrypt_token
+    from unittest.mock import MagicMock
+
+    gmail_user = User(
+        id="gmail-user-dict-unpack-123",
+        email="dict_unpack@test.com",
+        full_name="Dict Unpack User",
+        hashed_password=hash_password("testpassword123"),
+        is_active=True,
+        gmail_access_token=encrypt_token("ya29.test_access_token"),
+        gmail_refresh_token=encrypt_token("test_refresh_token"),
+        gmail_connected_at=datetime.now(timezone.utc),
+        gmail_scope="https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly",
+    )
+    db_session.add(gmail_user)
+    await db_session.commit()
+
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=gmail_user.id,
+        action_type="SEND_EMAIL",
+        summary="Send regression dict unpack email",
+        proposed_payload={
+            "to": "recipient@example.com",
+            "subject": "Test subject",
+            "body": "Test body",
+        },
+    )
+    await ApprovalService.approve_request(
+        session=db_session,
+        user_id=gmail_user.id,
+        request_id=req.id,
+    )
+
+    # Mock connect() to return a dict (as it does in real code). Do NOT mock
+    # send_email() — we want to exercise the code path that was previously broken.
+    mock_service = MagicMock()
+    mock_service.users().messages().send().execute.return_value = {
+        "id": "msg_dict_unpack",
+        "threadId": "thread_dict_unpack",
+    }
+
+    async def mock_connect(self):
+        return {"service": mock_service, "user": gmail_user}
+
+    monkeypatch.setattr(GmailService, "connect", mock_connect)
+
+    exec_result = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=gmail_user.id,
+        request_id=req.id,
+    )
+
+    assert exec_result.status == ApprovalStatus.EXECUTED
+    assert exec_result.result_data["sent"] is True
+    assert exec_result.result_data["message_id"] == "msg_dict_unpack"
+    assert exec_result.result_data["thread_id"] == "thread_dict_unpack"
+    assert exec_result.result_data["recipient"] == "recipient@example.com"
+    assert exec_result.result_data["subject"] == "Test subject"
+
+    await db_session.refresh(req)
+    assert req.status == ApprovalStatus.EXECUTED.value
+    assert req.executed_at is not None
+    assert req.error_message is None
+
+
+@pytest.mark.asyncio
+async def test_send_email_connect_dict_unpacking_user_id_attribute_error(
+    db_session: AsyncSession, test_user: User, monkeypatch
+):
+    """Direct regression: the previous dict-unpacking bug raised
+    'str' object has no attribute 'id' on user.id. This test proves it no longer occurs."""
+    from datetime import datetime, timezone
+    from app.models.user import User
+    from app.core.security import hash_password
+    from app.services.encryption_service import encrypt_token
+    from unittest.mock import MagicMock
+
+    gmail_user = User(
+        id="gmail-user-attr-error-123",
+        email="attr_error@test.com",
+        full_name="Attr Error User",
+        hashed_password=hash_password("testpassword123"),
+        is_active=True,
+        gmail_access_token=encrypt_token("ya29.test_access_token"),
+        gmail_refresh_token=encrypt_token("test_refresh_token"),
+        gmail_connected_at=datetime.now(timezone.utc),
+        gmail_scope="https://www.googleapis.com/auth/gmail.send",
+    )
+    db_session.add(gmail_user)
+    await db_session.commit()
+
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=gmail_user.id,
+        action_type="SEND_EMAIL",
+        summary="Trigger old dict-unpack bug",
+        proposed_payload={
+            "to": "victim@example.com",
+            "subject": "Old bug",
+            "body": "This used to crash",
+        },
+    )
+    await ApprovalService.approve_request(
+        session=db_session,
+        user_id=gmail_user.id,
+        request_id=req.id,
+    )
+
+    mock_service = MagicMock()
+    mock_service.users().messages().send().execute.return_value = {
+        "id": "msg_attr_error",
+        "threadId": "thread_attr_error",
+    }
+
+    async def mock_connect(self):
+        # Return dict exactly as connect() does in production code
+        return {"service": mock_service, "user": gmail_user}
+
+    monkeypatch.setattr(GmailService, "connect", mock_connect)
+
+    # Previously this raised AttributeError: 'str' object has no attribute 'id'
+    exec_result = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=gmail_user.id,
+        request_id=req.id,
+    )
+
+    assert exec_result.status == ApprovalStatus.EXECUTED
+    assert exec_result.result_data["sent"] is True
+
+    await db_session.refresh(req)
+    assert req.status == ApprovalStatus.EXECUTED.value
+
+
+@pytest.mark.asyncio
+async def test_retrieve_recent_emails_connect_dict_unpacking_fix(
+    db_session: AsyncSession, test_user: User, monkeypatch
+):
+    """Regression test: retrieve_recent_emails also unpacks connect() dict by key."""
+    from datetime import datetime, timezone
+    from app.models.user import User
+    from app.core.security import hash_password
+    from app.services.encryption_service import encrypt_token
+    from unittest.mock import MagicMock
+
+    test_user.gmail_access_token = encrypt_token("ya29.test_access_token")
+    test_user.gmail_refresh_token = encrypt_token("test_refresh_token")
+    db_session.add(test_user)
+    await db_session.commit()
+
+    mock_service = MagicMock()
+    mock_service.users().messages().list().execute.return_value = {"messages": []}
+    mock_service.users().messages().get().execute.return_value = {
+        "id": "msg_001",
+        "payload": {"headers": []},
+        "labelIds": ["INBOX"],
+    }
+
+    async def mock_connect(self):
+        return {"service": mock_service, "user": test_user}
+
+    monkeypatch.setattr(GmailService, "connect", mock_connect)
+
+    svc = GmailService(test_user.id, session=db_session)
+    emails = await svc.retrieve_recent_emails(max_results=5)
+
+    assert isinstance(emails, list)
+
+
+@pytest.mark.asyncio
+async def test_read_email_full_connect_dict_unpacking_fix(
+    db_session: AsyncSession, test_user: User, monkeypatch
+):
+    """Regression test: read_email_full also unpacks connect() dict by key."""
+    from datetime import datetime, timezone
+    from app.models.user import User
+    from app.core.security import hash_password
+    from app.services.encryption_service import encrypt_token
+    from unittest.mock import MagicMock
+
+    test_user.gmail_access_token = encrypt_token("ya29.test_access_token")
+    test_user.gmail_refresh_token = encrypt_token("test_refresh_token")
+    db_session.add(test_user)
+    await db_session.commit()
+
+    mock_service = MagicMock()
+    mock_service.users().messages().get().execute.return_value = {
+        "id": "msg_full",
+        "threadId": "thread_full",
+        "payload": {
+            "headers": [{"name": "Date", "value": "Mon, 01 Jan 2024 00:00:00 +0000"}],
+            "body": {"data": ""},
+        },
+        "labelIds": ["INBOX"],
+        "snippet": "test snippet",
+    }
+
+    async def mock_connect(self):
+        return {"service": mock_service, "user": test_user}
+
+    monkeypatch.setattr(GmailService, "connect", mock_connect)
+
+    svc = GmailService(test_user.id, session=db_session)
+    email = await svc.read_email_full(email_id="msg_full")
+
+    assert email is not None
+    assert email["id"] == "msg_full"
