@@ -14,6 +14,9 @@ from app.services.approval_service import (
     PayloadTamperedError,
 )
 from app.services.task_service import TaskService
+from app.services.encryption_service import encrypt_token
+from app.services.gmail_service import GmailService
+from fastapi import HTTPException
 
 
 @pytest.mark.asyncio
@@ -277,8 +280,785 @@ async def test_missing_task_handling(db_session: AsyncSession, test_user: User):
 
     await db_session.refresh(req)
     assert req.status == ApprovalStatus.FAILED.value
+    assert "not found" in req.error_message.lower()
 
 
+# =============================================================================
+# SEND_EMAIL Tests
+# =============================================================================
+
+@pytest.mark.asyncio
+async def test_send_email_successful(db_session: AsyncSession, test_user: User, monkeypatch):
+    """Test successful email sending through approval pipeline."""
+    from app.services.gmail_service import GmailService
+    from app.services.memory_service import MemoryService
+    from datetime import datetime, timezone
+
+    # Create a user with Gmail connected (mock the connection)
+    from app.models.user import User
+    from app.core.security import hash_password
+    from app.services.encryption_service import encrypt_token
+
+    # Create a test user with Gmail connected
+    gmail_user = User(
+        id="gmail-user-uuid-12345",
+        email="gmail_user@test.com",
+        full_name="Gmail User",
+        hashed_password=hash_password("testpassword123"),
+        is_active=True,
+        gmail_access_token=encrypt_token("ya29.test_access_token"),
+        gmail_refresh_token=encrypt_token("test_refresh_token"),
+        gmail_connected_at=datetime.now(timezone.utc),
+        gmail_scope="https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly",
+    )
+    db_session.add(gmail_user)
+    await db_session.commit()
+
+    # Create approval request for SEND_EMAIL
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=gmail_user.id,
+        action_type="SEND_EMAIL",
+        summary="Send test email to colleague",
+        proposed_payload={
+            "to": "colleague@example.com",
+            "subject": "Test Email",
+            "body": "This is a test email body.",
+            "body_html": "<p>This is a <b>test</b> email body.</p>",
+        },
+    )
+
+    # Approve the request
+    await ApprovalService.approve_request(
+        session=db_session,
+        user_id=gmail_user.id,
+        request_id=req.id,
+        comment="Approved for testing",
+    )
+
+    # Mock the GmailService.send_email method
+    async def mock_send_email(self, recipient, subject, body, body_html=None, approval_id=None):
+        return {
+            "id": "msg_12345",
+            "thread_id": "thread_12345",
+            "message": "Email sent successfully",
+        }
+
+    monkeypatch.setattr(GmailService, "send_email", mock_send_email)
+
+    # Execute the approved action
+    exec_result = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=gmail_user.id,
+        request_id=req.id,
+    )
+
+    # Verify execution was successful
+    assert exec_result.status == ApprovalStatus.EXECUTED
+    assert exec_result.result_data["sent"] is True
+    assert exec_result.result_data["message_id"] == "msg_12345"
+    assert exec_result.result_data["thread_id"] == "thread_12345"
+    assert exec_result.result_data["recipient"] == "colleague@example.com"
+    assert exec_result.result_data["subject"] == "Test Email"
+
+    # Verify approval state in database
+    await db_session.refresh(req)
+    assert req.status == ApprovalStatus.EXECUTED.value
+    assert req.executed_at is not None
+    assert req.execution_result is not None
+    assert req.execution_result["sent"] is True
+
+
+@pytest.mark.asyncio
+async def test_send_email_rejected_never_sends(db_session: AsyncSession, test_user: User, monkeypatch):
+    """Rejected approval never sends an email."""
+    from app.services.gmail_service import GmailService
+
+    # Create approval request for SEND_EMAIL
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=test_user.id,
+        action_type="SEND_EMAIL",
+        summary="Send email that should be rejected",
+        proposed_payload={
+            "to": "test@example.com",
+            "subject": "Test",
+            "body": "Test body",
+        },
+    )
+
+    # Reject the request
+    await ApprovalService.reject_request(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=req.id,
+        comment="Not approved",
+    )
+
+    # Track if send_email was called
+    send_email_called = False
+
+    async def mock_send_email(self, recipient, subject, body, body_html=None, approval_id=None):
+        nonlocal send_email_called
+        send_email_called = True
+        return {"id": "msg_123", "thread_id": "thread_123", "message": "Email sent"}
+
+    monkeypatch.setattr(GmailService, "send_email", mock_send_email)
+
+    # Attempt to execute rejected approval - should fail
+    from app.services.approval_service import InvalidStateTransitionError
+    with pytest.raises(InvalidStateTransitionError):
+        await ApprovalService.execute_approved_action(
+            session=db_session,
+            user_id=test_user.id,
+            request_id=req.id,
+        )
+
+    # Verify send_email was never called
+    assert not send_email_called
+
+
+@pytest.mark.asyncio
+async def test_send_email_pending_never_sends(db_session: AsyncSession, test_user: User, monkeypatch):
+    """Pending approval never sends an email."""
+    from app.services.gmail_service import GmailService
+
+    # Create a PENDING approval request (don't approve it)
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=test_user.id,
+        action_type="SEND_EMAIL",
+        summary="Pending email",
+        proposed_payload={
+            "to": "test@example.com",
+            "subject": "Test",
+            "body": "Test body",
+        },
+    )
+
+    # Track if send_email was called
+    send_email_called = False
+
+    async def mock_send_email(self, recipient, subject, body, body_html=None, approval_id=None):
+        nonlocal send_email_called
+        send_email_called = True
+        return {"id": "msg_123", "thread_id": "thread_123", "message": "Email sent"}
+
+    monkeypatch.setattr(GmailService, "send_email", mock_send_email)
+
+    # Attempt to execute pending approval - should fail
+    from app.services.approval_service import InvalidStateTransitionError
+    with pytest.raises(InvalidStateTransitionError):
+        await ApprovalService.execute_approved_action(
+            session=db_session,
+            user_id=test_user.id,
+            request_id=req.id,
+        )
+
+    # Verify send_email was never called
+    assert not send_email_called
+
+
+@pytest.mark.asyncio
+async def test_send_email_user_isolation(db_session: AsyncSession, test_user: User, monkeypatch):
+    """User A cannot send email using User B's Gmail credentials."""
+    from datetime import datetime, timezone
+    from app.models.user import User
+    from app.core.security import hash_password, create_access_token
+    from app.services.gmail_service import GmailService
+    from app.services.encryption_service import encrypt_token
+
+    # Create User B with Gmail connected
+    user_b = User(
+        id="user-b-uuid-99999",
+        email="user_b@test.com",
+        full_name="User B",
+        hashed_password=hash_password("password123"),
+        is_active=True,
+        gmail_access_token=encrypt_token("ya29.user_b_token"),
+        gmail_refresh_token=encrypt_token("user_b_refresh"),
+        gmail_connected_at=datetime.now(timezone.utc),
+    )
+    db_session.add(user_b)
+    await db_session.commit()
+
+    # User A creates a SEND_EMAIL approval
+    from app.services.approval_service import ApprovalService
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=test_user.id,  # User A
+        action_type="SEND_EMAIL",
+        summary="Send email as User B (should fail)",
+        proposed_payload={
+            "to": "victim@example.com",
+            "subject": "Unauthorized send",
+            "body": "This should not work",
+        },
+    )
+    await ApprovalService.approve_request(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=req.id,
+    )
+
+    # Mock GmailService.connect to fail for User A (no Gmail connection)
+    async def mock_connect_fail(self):
+        return None
+
+    monkeypatch.setattr(GmailService, "connect", mock_connect_fail)
+
+    # Execute should fail because User A has no Gmail connection
+    from app.services.approval_service import ApprovalService
+    exec_result = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=req.id,
+    )
+
+    # Verify the failure is due to missing Gmail connection
+    assert exec_result.status == ApprovalStatus.FAILED
+    assert "not connected" in exec_result.error_message.lower() or "gmail" in exec_result.error_message.lower()
+
+
+@pytest.mark.asyncio
+async def test_send_email_disconnected_account(db_session: AsyncSession, test_user: User, monkeypatch):
+    """Disconnected Gmail account produces a clear failure."""
+    from app.services.gmail_service import GmailService
+
+    # Create approval for user without Gmail connected
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=test_user.id,
+        action_type="SEND_EMAIL",
+        summary="Send without Gmail",
+        proposed_payload={
+            "to": "test@example.com",
+            "subject": "Test",
+            "body": "Test body",
+        },
+    )
+    await ApprovalService.approve_request(db_session, user_id=test_user.id, request_id=req.id)
+
+    # Mock GmailService.connect to return None (no connection)
+    async def mock_connect_fail(self):
+        return None
+
+    monkeypatch.setattr(GmailService, "connect", mock_connect_fail)
+
+    # Execute should fail with clear error
+    exec_result = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=req.id,
+    )
+
+    # Should fail, not send
+    assert exec_result.status == ApprovalStatus.FAILED
+    assert "not connected" in exec_result.error_message.lower() or "gmail" in exec_result.error_message.lower()
+
+
+@pytest.mark.asyncio
+async def test_send_email_gmail_api_failure_recorded(db_session: AsyncSession, test_user: User, monkeypatch):
+    """Gmail API failure is recorded correctly in approval record."""
+    from datetime import datetime, timezone
+    from app.services.gmail_service import GmailService
+    from googleapiclient.errors import HttpError
+    from unittest.mock import MagicMock
+
+    # Create user with Gmail connected
+    from app.models.user import User
+    from app.core.security import hash_password
+    from app.services.encryption_service import encrypt_token
+
+    gmail_user = User(
+        id="gmail-user-uuid-fail",
+        email="fail_user@test.com",
+        full_name="Fail User",
+        hashed_password=hash_password("testpassword123"),
+        is_active=True,
+        gmail_access_token=encrypt_token("ya29.test_access_token"),
+        gmail_refresh_token=encrypt_token("test_refresh_token"),
+        gmail_connected_at=datetime.now(timezone.utc),
+        gmail_scope="https://www.googleapis.com/auth/gmail.send",
+    )
+    db_session.add(gmail_user)
+    await db_session.commit()
+
+    # Create approval
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=gmail_user.id,
+        action_type="SEND_EMAIL",
+        summary="Send email that will fail",
+        proposed_payload={
+            "to": "test@example.com",
+            "subject": "Test",
+            "body": "Test body",
+        },
+    )
+    await ApprovalService.approve_request(db_session, user_id=gmail_user.id, request_id=req.id)
+
+    # Mock send_email to raise Gmail API error
+    async def mock_send_email_fail(self, recipient, subject, body, body_html=None, approval_id=None):
+        # Create a mock response object
+        resp = MagicMock()
+        resp.status = 403
+        resp.reason = "Forbidden"
+        # HttpError expects (resp, content) as positional args
+        raise HttpError(resp, b'Quota exceeded')
+
+    from app.services.gmail_service import GmailService
+    monkeypatch.setattr(GmailService, "send_email", mock_send_email_fail)
+
+    # Execute - should fail
+    exec_result = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=gmail_user.id,
+        request_id=req.id,
+    )
+
+    # Should be recorded as FAILED
+    assert exec_result.status == ApprovalStatus.FAILED
+    assert "quota" in exec_result.error_message.lower() or "403" in exec_result.error_message.lower()
+
+    # Verify approval record shows failure
+    from app.models.approval import ApprovalRequest
+    from sqlalchemy import select
+    result = await db_session.execute(select(ApprovalRequest).where(ApprovalRequest.id == req.id))
+    req_refreshed = result.scalars().first()
+    assert req_refreshed.status == ApprovalStatus.FAILED.value
+    assert req_refreshed.error_message is not None
+    assert "quota" in req_refreshed.error_message.lower() or "403" in req_refreshed.error_message.lower()
+
+
+@pytest.mark.asyncio
+async def test_send_email_duplicate_execution_prevented(db_session: AsyncSession, test_user: User, monkeypatch):
+    """Duplicate execution does not send twice."""
+    from datetime import datetime, timezone
+    from app.services.gmail_service import GmailService
+
+    # Create user with Gmail
+    from app.models.user import User
+    from app.core.security import hash_password
+    from app.services.encryption_service import encrypt_token
+
+    gmail_user = User(
+        id="gmail-user-dup-123",
+        email="dup_user@test.com",
+        full_name="Dup User",
+        hashed_password=hash_password("testpassword123"),
+        is_active=True,
+        gmail_access_token=encrypt_token("ya29.test_access_token"),
+        gmail_refresh_token=encrypt_token("test_refresh_token"),
+        gmail_connected_at=datetime.now(timezone.utc),
+        gmail_scope="https://www.googleapis.com/auth/gmail.send",
+    )
+    db_session.add(gmail_user)
+    await db_session.commit()
+
+    # Create and approve
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=gmail_user.id,
+        action_type="SEND_EMAIL",
+        summary="Test duplicate prevention",
+        proposed_payload={
+            "to": "test@example.com",
+            "subject": "Test",
+            "body": "Test body",
+        },
+    )
+    await ApprovalService.approve_request(db_session, user_id=gmail_user.id, request_id=req.id)
+
+    send_count = 0
+
+    async def mock_send_email(self, recipient, subject, body, body_html=None, approval_id=None):
+        nonlocal send_count
+        send_count += 1
+        return {"id": f"msg_{send_count}", "thread_id": "thread_1", "message": "Email sent"}
+
+    from app.services.gmail_service import GmailService
+    monkeypatch.setattr(GmailService, "send_email", mock_send_email)
+
+    # First execution
+    exec_result1 = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=gmail_user.id,
+        request_id=req.id,
+    )
+    assert exec_result1.status == ApprovalStatus.EXECUTED
+    assert send_count == 1
+
+    # Second execution should be blocked
+    from app.services.approval_service import InvalidStateTransitionError
+    with pytest.raises(InvalidStateTransitionError):
+        await ApprovalService.execute_approved_action(
+            session=db_session,
+            user_id=gmail_user.id,
+            request_id=req.id,
+        )
+
+    # Verify send was not called again
+    assert send_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "proposed_payload",
+    [
+        {
+            "action_type": "SEND_EMAIL",
+            "summary": "Nested payload using to",
+            "parameters": {
+                "to": "recipient@example.com",
+                "subject": "Test subject",
+                "body": "Test body",
+                "body_html": "<p>Test body</p>",
+            },
+        },
+        {
+            "action_type": "SEND_EMAIL",
+            "summary": "Nested payload using recipient",
+            "parameters": {
+                "recipient": "recipient@example.com",
+                "subject": "Test subject",
+                "body": "Test body",
+                "body_html": "<p>Test body</p>",
+            },
+        },
+        {
+            "to": "recipient@example.com",
+            "subject": "Test subject",
+            "body": "Test body",
+            "body_html": "<p>Test body</p>",
+        },
+        {
+            "recipient": "recipient@example.com",
+            "subject": "Test subject",
+            "body": "Test body",
+            "body_html": "<p>Test body</p>",
+        },
+    ],
+    ids=["nested-to", "nested-recipient", "flat-to", "flat-recipient"],
+)
+async def test_send_email_payload_variants_execute_once(
+    db_session: AsyncSession,
+    test_user: User,
+    monkeypatch,
+    proposed_payload,
+):
+    """Nested and legacy payloads execute successfully and cannot execute twice."""
+    from app.services.gmail_service import GmailService
+
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=test_user.id,
+        action_type="SEND_EMAIL",
+        summary="Send regression test email",
+        proposed_payload=proposed_payload,
+    )
+    await ApprovalService.approve_request(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=req.id,
+    )
+
+    send_calls = []
+
+    async def mock_send_email(self, recipient, subject, body, body_html=None, approval_id=None):
+        send_calls.append(
+            {
+                "user_id": self.user_id,
+                "recipient": recipient,
+                "subject": subject,
+                "body": body,
+                "body_html": body_html,
+                "approval_id": approval_id,
+            }
+        )
+        return {"id": "msg_regression", "thread_id": "thread_regression"}
+
+    monkeypatch.setattr(GmailService, "send_email", mock_send_email)
+
+    exec_result = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=req.id,
+    )
+
+    assert exec_result.status == ApprovalStatus.EXECUTED
+    assert exec_result.result_data["sent"] is True
+    assert exec_result.result_data["message_id"] == "msg_regression"
+    assert exec_result.result_data["recipient"] == "recipient@example.com"
+    assert send_calls == [
+        {
+            "user_id": test_user.id,
+            "recipient": "recipient@example.com",
+            "subject": "Test subject",
+            "body": "Test body",
+            "body_html": "<p>Test body</p>",
+            "approval_id": req.id,
+        }
+    ]
+
+    await db_session.refresh(req)
+    assert req.status == ApprovalStatus.EXECUTED.value
+    assert req.error_message is None
+
+    with pytest.raises(InvalidStateTransitionError):
+        await ApprovalService.execute_approved_action(
+            session=db_session,
+            user_id=test_user.id,
+            request_id=req.id,
+        )
+    assert len(send_calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "proposed_payload",
+    [
+        {
+            "action_type": "SEND_EMAIL",
+            "summary": "Nested payload without a recipient",
+            "parameters": {"subject": "Test subject", "body": "Test body"},
+        },
+        {"subject": "Test subject", "body": "Test body"},
+    ],
+    ids=["nested", "flat"],
+)
+async def test_send_email_missing_recipient_never_calls_gmail(
+    db_session: AsyncSession,
+    test_user: User,
+    monkeypatch,
+    proposed_payload,
+):
+    """A missing recipient fails validation before GmailService is invoked."""
+    from app.services.gmail_service import GmailService
+
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=test_user.id,
+        action_type="SEND_EMAIL",
+        summary="Missing recipient regression",
+        proposed_payload=proposed_payload,
+    )
+    await ApprovalService.approve_request(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=req.id,
+    )
+
+    send_calls = []
+
+    async def mock_send_email(*args, **kwargs):
+        send_calls.append((args, kwargs))
+
+    monkeypatch.setattr(GmailService, "send_email", mock_send_email)
+
+    exec_result = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=req.id,
+    )
+
+    assert exec_result.status == ApprovalStatus.FAILED
+    assert "recipient" in exec_result.error_message.lower()
+    assert send_calls == []
+
+    await db_session.refresh(req)
+    assert req.status == ApprovalStatus.FAILED.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approval_state", ["PENDING", "REJECTED"])
+async def test_send_email_nested_payload_requires_approval(
+    db_session: AsyncSession,
+    test_user: User,
+    monkeypatch,
+    approval_state,
+):
+    """Pending and rejected nested-payload requests never reach GmailService."""
+    from app.services.gmail_service import GmailService
+
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=test_user.id,
+        action_type="SEND_EMAIL",
+        summary="Approval state regression",
+        proposed_payload={
+            "action_type": "SEND_EMAIL",
+            "summary": "Approval state regression",
+            "parameters": {
+                "to": "recipient@example.com",
+                "subject": "Test subject",
+                "body": "Test body",
+            },
+        },
+    )
+    if approval_state == "REJECTED":
+        await ApprovalService.reject_request(
+            session=db_session,
+            user_id=test_user.id,
+            request_id=req.id,
+        )
+
+    send_calls = []
+
+    async def mock_send_email(*args, **kwargs):
+        send_calls.append((args, kwargs))
+
+    monkeypatch.setattr(GmailService, "send_email", mock_send_email)
+
+    with pytest.raises(InvalidStateTransitionError):
+        await ApprovalService.execute_approved_action(
+            session=db_session,
+            user_id=test_user.id,
+            request_id=req.id,
+        )
+
+    assert send_calls == []
+    await db_session.refresh(req)
+    assert req.status == approval_state
+
+
+# =============================================================================
+# GmailService connection regression tests
+# =============================================================================
+
+# Regression: Gmail status and GmailService previously disagreed because
+# GmailService ignored the caller's session and queried a separate module-level
+# engine/database. These tests prove it now loads credentials from the caller's
+# session and that connection state is consistent and isolated per user.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "access_token",
+    [
+        None,
+        "",
+        "not-a-valid-fernet-token",
+    ],
+    ids=["none", "empty", "invalid"],
+)
+async def test_gmail_service_missing_or_invalid_token_handled_safely(
+    db_session: AsyncSession,
+    test_user: User,
+    access_token,
+):
+    """Missing or undecryptable tokens are handled safely (no exception raised)."""
+    test_user.gmail_access_token = access_token
+    db_session.add(test_user)
+    await db_session.commit()
+
+    svc = GmailService(test_user.id, session=db_session)
+    creds = await svc._get_user_credentials()
+    assert creds is None
+
+
+@pytest.mark.asyncio
+async def test_gmail_service_connected_user_initializes_with_correct_session(
+    db_session: AsyncSession,
+    test_user: User,
+):
+    """A connected user's credentials are loaded from the caller's session."""
+    test_user.gmail_access_token = encrypt_token("ya29.test_access_token")
+    test_user.gmail_refresh_token = encrypt_token("test_refresh_token")
+    db_session.add(test_user)
+    await db_session.commit()
+
+    svc = GmailService(test_user.id, session=db_session)
+    creds = await svc._get_user_credentials()
+
+    assert creds is not None
+    assert creds["user"].id == test_user.id
+    assert creds["access_token"] == "ya29.test_access_token"
+    # refresh_token is stored encrypted; only access_token is decrypted here
+    assert creds["refresh_token"]
+
+
+@pytest.mark.asyncio
+async def test_gmail_service_disconnected_user_returns_none(
+    db_session: AsyncSession,
+    test_user: User,
+):
+    """A user without a stored access token yields no credentials."""
+    svc = GmailService(test_user.id, session=db_session)
+    creds = await svc._get_user_credentials()
+    assert creds is None
+
+
+@pytest.mark.asyncio
+async def test_gmail_service_send_email_raises_when_not_connected(
+    db_session: AsyncSession,
+    test_user: User,
+):
+    """Disconnected users receive a clear error before any send attempt."""
+    svc = GmailService(test_user.id, session=db_session)
+    with pytest.raises(HTTPException) as exc:
+        await svc.send_email(
+            recipient="a@b.com",
+            subject="sub",
+            body="body",
+        )
+    assert "not connected" in str(exc.value.detail).lower()
+
+
+@pytest.mark.asyncio
+async def test_gmail_status_and_service_agree_on_connection_state(
+    db_session: AsyncSession,
+    test_user: User,
+):
+    """The Gmail status flag and GmailService credential lookup agree."""
+    status_connected = bool(
+        test_user.gmail_access_token and test_user.gmail_access_token.strip()
+    )
+    svc = GmailService(test_user.id, session=db_session)
+    service_connected = await svc._get_user_credentials() is not None
+    assert status_connected is False
+    assert service_connected is False
+
+    test_user.gmail_access_token = encrypt_token("ya29.test_access_token")
+    db_session.add(test_user)
+    await db_session.commit()
+
+    status_connected = bool(
+        test_user.gmail_access_token and test_user.gmail_access_token.strip()
+    )
+    svc = GmailService(test_user.id, session=db_session)
+    service_connected = await svc._get_user_credentials() is not None
+    assert status_connected is True
+    assert service_connected is True
+
+
+@pytest.mark.asyncio
+async def test_gmail_service_user_isolation_enforced(
+    db_session: AsyncSession,
+    test_user: User,
+):
+    """User B cannot load User A's Gmail credentials through GmailService."""
+    from app.core.security import hash_password
+
+    test_user.gmail_access_token = encrypt_token("ya29.user_a_token")
+    user_b = User(
+        id="user-b-gmail-isolation-99999",
+        email="user_b_gmail_isolation@homingo.ai",
+        full_name="User B",
+        hashed_password=hash_password("password123"),
+        is_active=True,
+    )
+    db_session.add_all([test_user, user_b])
+    await db_session.commit()
+
+    svc_a = GmailService(test_user.id, session=db_session)
+    assert await svc_a._get_user_credentials() is not None
+
+    svc_b = GmailService(user_b.id, session=db_session)
+    assert await svc_b._get_user_credentials() is None
+
+
+# Keep the existing tests
 @pytest.mark.asyncio
 async def test_external_action_remains_unexecuted(db_session: AsyncSession, test_user: User):
     """10. Test external action records authorization without executing external integrations."""

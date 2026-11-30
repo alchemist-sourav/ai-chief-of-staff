@@ -37,3 +37,4 @@ class AgentChatResponse(BaseModel):
     pending_approval_id: Optional[str] = None
     execution_steps: List[AgentStepLog] = Field(default_factory=list)
     usage: Optional[Dict[str, Any]] = None
+    memories_used: List[str] = Field(default_factory=list)

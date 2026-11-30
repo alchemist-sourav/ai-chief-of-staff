@@ -44,6 +44,7 @@ class MemoryService:
         key: str,
         value: str,
         metadata_json: Optional[Dict[str, Any]] = None,
+        is_active: bool = True,
     ) -> UserMemory:
         """Create or update a memory item by category and key."""
         category_clean = category.strip().upper()
@@ -62,7 +63,7 @@ class MemoryService:
 
         if existing:
             existing.value = value.strip()
-            existing.is_active = True
+            existing.is_active = is_active
             if metadata_json:
                 existing.metadata_json = metadata_json
             await session.commit()
@@ -76,7 +77,7 @@ class MemoryService:
             key=key_clean,
             value=value.strip(),
             metadata_json=metadata_json or {},
-            is_active=True,
+            is_active=is_active,
         )
         session.add(new_memory)
         await session.commit()

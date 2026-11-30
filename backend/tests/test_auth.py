@@ -1,3 +1,4 @@
+import uuid
 import pytest
 from httpx import AsyncClient
 
@@ -6,9 +7,14 @@ class TestAuthRegistration:
     """Tests for user registration endpoint."""
 
     async def test_register_success(self, unauth_client: AsyncClient):
-        """Successful registration creates user and returns profile without password."""
+        """Successful registration creates user and returns profile without password.
+
+        Uses a unique email per invocation so the test is repeatable
+        (no 409 conflict from a previously registered account).
+        """
+        unique_suffix = uuid.uuid4().hex[:8]
         payload = {
-            "email": "newuser@test.com",
+            "email": f"newuser_{unique_suffix}@test.com",
             "password": "securepassword123",
             "full_name": "New User",
         }
@@ -16,7 +22,7 @@ class TestAuthRegistration:
 
         assert response.status_code == 201
         data = response.json()
-        assert data["email"] == "newuser@test.com"
+        assert data["email"] == payload["email"]
         assert data["full_name"] == "New User"
         assert data["is_active"] is True
         assert "id" in data
@@ -60,8 +66,9 @@ class TestAuthRegistration:
         from app.models.user import User
         from sqlalchemy import select
 
+        unique_suffix = uuid.uuid4().hex[:8]
         payload = {
-            "email": "hashtest@test.com",
+            "email": f"hashtest_{unique_suffix}@test.com",
             "password": "mysecretpassword123",
         }
         response = await unauth_client.post("/api/v1/auth/register", json=payload)
@@ -312,3 +319,54 @@ class TestExistingEndpointsStillWork:
             )
             response = await unauth_client.post("/api/ai/test", json={"message": "test"})
             assert response.status_code == 200
+
+    async def test_ai_test_endpoint_payload_matches_schema(self, unauth_client: AsyncClient):
+        """AI test request payload matches AITestRequest schema.
+
+        AITestRequest requires only `message` (with a default), so both
+        an explicit message and an empty body are valid.
+        """
+        from unittest.mock import patch
+        from app.schemas.ai import AITestResponse
+
+        with patch("app.api.v1.ai.ai_service.test_completion") as mock_test:
+            mock_test.return_value = AITestResponse(
+                status="success",
+                model="llama-3.1-70b-versatile",
+                prompt="test",
+                response="Mocked completion",
+            )
+            # Explicit message field
+            response = await unauth_client.post("/api/ai/test", json={"message": "hello"})
+            assert response.status_code == 200
+
+            # Empty body relies on message default
+            response = await unauth_client.post("/api/ai/test", json={})
+            assert response.status_code == 200
+
+
+class TestGmailOAuthCallbackValidation:
+    """Tests for /api/v1/auth/gmail/callback input validation."""
+
+    async def test_gmail_callback_missing_code_returns_422(self, unauth_client: AsyncClient):
+        """Missing required 'code' query parameter returns 422."""
+        response = await unauth_client.get("/api/v1/auth/gmail/callback?state=somestate")
+        assert response.status_code == 422
+
+    async def test_gmail_callback_missing_state_returns_422(self, unauth_client: AsyncClient):
+        """Missing required 'state' query parameter returns 422."""
+        response = await unauth_client.get("/api/v1/auth/gmail/callback?code=somecode")
+        assert response.status_code == 422
+
+    async def test_gmail_callback_missing_both_params_returns_422(self, unauth_client: AsyncClient):
+        """Missing both 'code' and 'state' returns 422."""
+        response = await unauth_client.get("/api/v1/auth/gmail/callback")
+        assert response.status_code == 422
+
+    async def test_gmail_callback_invalid_state_returns_400(self, unauth_client: AsyncClient):
+        """Invalid (unknown) state parameter returns 400, not 422."""
+        response = await unauth_client.get(
+            "/api/v1/auth/gmail/callback?code=somecode&state=unknown-state"
+        )
+        assert response.status_code == 400
+        assert "Invalid or expired state parameter" in response.json()["detail"]

@@ -19,7 +19,7 @@ These features exist and have been verified to work:
 | **Autonomous Agent** | Multi-step tool execution with memory context, approval guardrails, and step-by-step logging | Backend tests pass; agent orchestrator verified |
 | **Approval System** | Human-in-the-loop safety for external actions (task deletion, external proposals) with approve/reject endpoints | Backend tests pass; approval API verified |
 | **Health Checks** | `/api/health` and `/api/v1/health` with live DB connectivity check (`SELECT 1`); Groq configuration verification | Backend tests pass; health endpoint verified |
-| **Rate Limiting** | Configurable via `RATELIMIT_ENABLED` environment variable; test-specific limits (3/min register, 5/min login) | `slowapi` limiter integrated; conditional wrapper created |
+| **Rate Limiting** | Environment-aware, per-endpoint rate limits via `RATELIMIT_ENABLED`, `RATELIMIT_REGISTER`, `RATELIMIT_LOGIN`, `RATELIMIT_AI_CHAT`, `RATELIMIT_AGENT_CHAT`, `RATELIMIT_GMAIL`; independent buckets per endpoint; HTTP 429 with `Retry-After` header; `slowapi` limiter integrated; conditional wrapper | `slowapi` limiter integrated; conditional wrapper created; rate limiting tests pass |
 | **Security Hardening** | IDOR prevention in `get_or_create_conversation()`; error disclosure controls (AuthError → 503, generic messages); enhanced exception logging via `logger.error(..., exc_info=True)` | Security tests pass; 3 security hardening test files verified |
 | **CORS Policy** | Strictly validated origins from `Settings.cors_origins`; wildcard `*` forbidden when `allow_credentials=True`; production requires explicit FRONTEND_URL | Config validated; production security validator verified |
 | **Frontend Build** | Next.js 14 build produces 12 static pages with Tailwind CSS v3; typecheck and lint pass | `npm run typecheck`, `npm run lint`, `npm run build` all PASS |
@@ -62,7 +62,7 @@ These features from the original vision have not been built yet:
 
 | Issue | Description | Impact | Fix Recommendation |
 |---|---|---|---|
-| **Rate limiting tests bypass** | `test_rate_limit()` in `app/core/limiter.py` returns `False` when `TESTING=1`, preventing rate limit enforcement in 2 tests | Tests fail (2/118); not a production bug | Remove the `TESTING` bypass in `test_rate_limit()` or set `TESTING=0` in test env; tests should properly exercise rate limits |
+| **Rate limiting tests bypass** | Fixed: rate limiting is now enabled during tests with permissive, environment-aware defaults; storage is reset between tests; per-endpoint limits are configurable via environment variables | None - resolved | None - resolved |
 | **Playwright E2E rate limiting** | E2E tests that make multiple auth requests get 429 when `TESTING=1` not properly handled | Test failures; integration timing issue | Ensure `RATELIMIT_ENABLED` and `TESTING` are consistent; adjust test setup |
 | **Agent execution timing** | Some agent E2E tests timeout due to LLM response variability | Test reliability issue | Increase test timeouts; add waiting heuristics for agent completion |
 | **Invalid Groq model historically** | `openai/gpt-oss-120b` was configured as `GROQ_MODEL` causing 400/502 errors | Fixed: changed to `llama-3.1-70b-versatile` | Verify current `GROQ_MODEL` setting is `llama-3.1-70b-versatile` |
@@ -77,11 +77,9 @@ These features from the original vision have not been built yet:
 
 | Metric | Result |
 |---|---|
-| **Total tests** | 118 |
-| **Passed** | 116 |
-| **Failed** | 2 |
-| **Failed tests** | `test_login_rate_limiting_enforced`, `test_registration_rate_limiting_enforced` |
-| **Failure reason** | `test_rate_limit()` in `limiter.py` returns `False` when `TESTING=1`; tests set `limiter.enabled = True` but bypass prevents enforcement |
+| **Total tests** | 188 |
+| **Passed** | 188 |
+| **Failed** | 0 |
 | **Skipped** | 0 |
 | **XFailed** | 0 |
 

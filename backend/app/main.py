@@ -21,6 +21,7 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     """Application lifespan context for startup and shutdown routines."""
     logger.info("Checking database connectivity...")
+    logger.info("Using database: %s", settings.DATABASE_URL)
     if not await check_db_health():
         raise RuntimeError(
             "Database is unavailable. Check DATABASE_URL and apply Alembic migrations before starting the API."

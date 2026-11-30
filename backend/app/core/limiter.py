@@ -36,8 +36,9 @@ def get_test_client_ip(request: Request) -> str:
 
     Uses the request path as a deterministic key so that each test endpoint has its
     own rate limit bucket, without affecting production users.
+
+    Outside of testing, falls back to the standard client IP extraction.
     """
-    # Check TESTING env var directly to avoid cached settings issues
     testing = os.environ.get("TESTING", "0") == "1"
     if not testing:
         return get_client_ip(request)
@@ -49,15 +50,8 @@ def get_test_client_ip(request: Request) -> str:
     return get_client_ip(request)
 
 
-# Test-specific rate limits (used when TESTING=True)
-TEST_RATES = {
-    "register": "60/minute",   # 60 registrations per minute in tests
-    "login": "120/minute",     # 120 logins per minute in tests
-}
-
 
 settings = get_settings()
-
 
 
 limiter = Limiter(

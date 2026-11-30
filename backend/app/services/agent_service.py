@@ -69,6 +69,7 @@ class AgentOrchestrator(GroqAIService):
 
         # 2. Retrieve personal memory context
         memory_context = ""
+        memories_used_keys: List[str] = []
         if request.include_memory:
             memories = await MemoryService.search_relevant_memories(
                 session=session,
@@ -78,6 +79,7 @@ class AgentOrchestrator(GroqAIService):
             )
             if memories:
                 memory_context = MemoryService.format_memories_for_prompt(memories)
+                memories_used_keys = [f"{m.category}:{m.key}" for m in memories]
 
         # 3. Construct system prompt and message history
         system_prompt = self._build_system_prompt(memory_context)
@@ -287,6 +289,7 @@ class AgentOrchestrator(GroqAIService):
             pending_approval_id=pending_approval_id,
             execution_steps=execution_steps,
             usage=total_usage,
+            memories_used=memories_used_keys,
         )
 
 
