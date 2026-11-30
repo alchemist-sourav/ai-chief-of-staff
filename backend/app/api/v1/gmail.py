@@ -54,8 +54,10 @@ async def gmail_recent_emails(
     Returns:
         List of email summary objects with metadata.
     """
-    # Use the user's ID to create a GmailService instance
-    gmail_service = GmailService(user_id=current_user.id)
+    # Use the user's ID to create a GmailService instance, reusing the request's
+    # database session so GmailService reads/writes the same database as the route
+    # (critical for test isolation: the test DB is in-memory and must be shared).
+    gmail_service = GmailService(user_id=current_user.id, session=session)
 
     # Retrieve recent emails (this handles disconnected accounts, expired tokens, etc.)
     try:
@@ -73,7 +75,7 @@ async def gmail_recent_emails(
     if not emails:
         # User may not have a connected Gmail account
         # Verify the token is actually usable by attempting to connect
-        service = GmailService(user_id=current_user.id)
+        service = GmailService(user_id=current_user.id, session=session)
         connect_result = await service.connect()
         if not connect_result:
             # Token decryption/refresh failed - credentials are invalid/stale
@@ -122,7 +124,7 @@ async def gmail_read_email(
     Returns:
         Full email object with metadata and message body.
     """
-    gmail_service = GmailService(user_id=current_user.id)
+    gmail_service = GmailService(user_id=current_user.id, session=session)
 
     # Read the full email content
     try:

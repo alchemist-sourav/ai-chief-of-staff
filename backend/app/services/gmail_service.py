@@ -15,6 +15,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from typing import AsyncGenerator, Optional, Dict, Any, List
 
+from google.auth.exceptions import RefreshError
+from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from sqlalchemy import update as sa_update
@@ -86,12 +88,32 @@ class GmailService:
                 "user": user,
             }
 
-    async def _build_service(self, access_token: str):
-        """Build a Gmail API service instance with the given access token."""
+    @staticmethod
+    def _build_credentials(access_token: str, refresh_token: Optional[str]) -> Credentials:
+        """Build a google.oauth2.credentials.Credentials object for Gmail API.
+
+        The googleapiclient build() function requires a Credentials instance
+        (not a raw access token string) so it can authorize requests and
+        auto-refresh expired tokens.
+        """
+        return Credentials(
+            token=access_token,
+            refresh_token=refresh_token,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=settings.GOOGLE_CLIENT_ID or "",
+            client_secret=settings.GOOGLE_CLIENT_SECRET or "",
+            scopes=[
+                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/gmail.send",
+            ],
+        )
+
+    async def _build_service(self, credentials: Credentials):
+        """Build a Gmail API service instance with the given credentials."""
         self._service = build(
             "gmail",
             "v1",
-            access_token=access_token,
+            credentials=credentials,
             static_discovery=False,
         )
 
@@ -191,13 +213,13 @@ class GmailService:
                     await db_session.commit()
                 return None
 
-        # Build the Gmail service with the (possibly refreshed) access token
-        await self._build_service(access_token)
+        # Build the Gmail service with the (possibly refreshed) credentials
+        await self._build_service(self._build_credentials(access_token, refresh_token))
 
         # Verify the token is valid by making a lightweight API call
         try:
             if self._service:
-                self._service.users().settings.getProfile(userId="me").execute()
+                self._service.users().getProfile(userId="me").execute()
                 logger.debug(f"User {self.user_id}: token verification successful")
         except HttpError as e:
             logger.error(f"Gmail API error during token verification for user {self.user_id}: status={e.status_code}, reason={e.reason}")
@@ -231,11 +253,17 @@ class GmailService:
                         return None
 
                     access_token = new_access
-                    await self._build_service(access_token)
+                    await self._build_service(self._build_credentials(access_token, new_refresh))
                 else:
                     return None
             else:
                 return None
+        except RefreshError as e:
+            # Auto-refresh failed (e.g. no usable refresh token / invalid
+            # client config). Treat as a connection failure so the route can
+            # report that the Gmail account is not usable.
+            logger.error(f"Gmail token refresh failed for user {self.user_id}: {e}")
+            return None
 
         # Return service and user info
         async with self._db_session() as db_session:
@@ -510,13 +538,12 @@ class GmailService:
                 body_html=body_html,
             )
 
-            # Encode message for Gmail API
-            encoded_message = base64.urlsafe_b64encode(message_str.encode("utf-8")).decode("utf-8")
-
-            # Send via Gmail API
+            # Send via Gmail API. message_str is already base64url-encoded by
+            # _create_message(); do not re-encode it, otherwise Gmail would see
+            # base64 text instead of a MIME message and cannot parse the To header.
             send_response = service.users().messages().send(
                 userId="me",
-                body={"raw": encoded_message},
+                body={"raw": message_str},
             ).execute()
 
             logger.info(f"Email sent successfully via Gmail API for user {user.id}: {send_response.get('id')}")
@@ -564,10 +591,11 @@ class GmailService:
         msg["Subject"] = subject
 
         if body_html:
+            # Set payload as plain text first, then add HTML as an alternative
+            # part. set_payload() accepts no subtype argument on EmailMessage.
+            msg.set_payload(body)
             msg.add_alternative(body_html, subtype="html")
             msg.set_charset(None)
-            # Set payload as plain text, HTML as alternative
-            msg.set_payload(body, subtype="plain")
         else:
             msg.set_payload(body)
 
