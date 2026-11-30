@@ -5,6 +5,16 @@ from pathlib import Path
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# ---------------------------------------------------------------------------
+# Canonical absolute database path.
+# Derived from the configuration file location so that the database is
+# always found regardless of the process working directory.  This fixes
+# the OAuth token persistence regression where a relative `./chief_of_staff.db`
+# URL resolved to different database files depending on the server CWD.
+# ---------------------------------------------------------------------------
+_DATABASE_PATH: Path = Path(__file__).resolve().parent.parent.parent / "chief_of_staff.db"
+_DATABASE_URL: str = f"sqlite+aiosqlite:///{_DATABASE_PATH.as_posix()}"
+
 DEFAULT_DEV_SECRET = "development-secret-key-change-in-production-2026"
 
 DISALLOWED_SECRETS = {
@@ -36,13 +46,22 @@ class Settings(BaseSettings):
     GROQ_MODEL: str = "llama-3.1-70b-versatile"
     GROQ_TIMEOUT_SECONDS: float = 30.0
 
-    # Database settings (PostgreSQL via asyncpg default, SQLite async fallback for tests/local)
-    DATABASE_URL: str = "sqlite+aiosqlite:///./chief_of_staff.db"
+    # Database settings (PostgreSQL via asyncpg default, SQLite async fallback for tests/local).
+    # The default is an absolute SQLite URL derived from the config file location
+    # (``.../backend/chief_of_staff.db``).  Environment variable ``DATABASE_URL``
+    # can override it for deployments or test scenarios.
+    DATABASE_URL: str = _DATABASE_URL
     DB_ECHO: bool = False
 
     # Security
     SECRET_KEY: str = DEFAULT_DEV_SECRET
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 1 day
+
+    # Gmail OAuth
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/gmail/callback"
+    GOOGLE_TOKEN_ENCRYPTION_KEY: str = ""
 
     # CORS
     FRONTEND_URL: str = "http://localhost:3000"
@@ -50,6 +69,17 @@ class Settings(BaseSettings):
     # Rate Limiting & Reverse Proxy
     RATELIMIT_ENABLED: bool = True
     TRUST_PROXY_HEADERS: bool = False
+
+    # Per-endpoint rate limits (SlowAPI format, e.g. "3/minute", "10/hour").
+    # Environment-aware defaults are applied by validate_rate_limits() below.
+    # These can be overridden via environment variables:
+    #   RATELIMIT_REGISTER, RATELIMIT_LOGIN, RATELIMIT_AI_CHAT,
+    #   RATELIMIT_AGENT_CHAT, RATELIMIT_GMAIL
+    RATELIMIT_REGISTER: str = "10/minute"
+    RATELIMIT_LOGIN: str = "20/minute"
+    RATELIMIT_AI_CHAT: str = "30/minute"
+    RATELIMIT_AGENT_CHAT: str = "15/minute"
+    RATELIMIT_GMAIL: str = "20/minute"
 
     model_config = SettingsConfigDict(
         env_file=(
@@ -126,6 +156,48 @@ class Settings(BaseSettings):
                     raise ValueError(
                         f"CRITICAL CONFIGURATION ERROR: CORS origin '{origin}' must not have a trailing slash."
                     )
+
+        return self
+
+    @model_validator(mode="after")
+    def validate_rate_limits(self) -> "Settings":
+        """Apply environment-aware defaults for per-endpoint rate limits.
+
+        Defaults are only applied when the corresponding environment variable
+        has not been explicitly set (checked via ``model_fields_set``), so
+        operators can override any limit via env vars (.env or OS environment).
+
+        Environment tiers:
+        - Testing (TESTING=1): permissive limits suitable for automated integration tests.
+        - Production: restrictive limits retained for security.
+        - Development: moderate, configurable limits.
+        """
+        testing = os.environ.get("TESTING", "0") == "1"
+
+        defaults: dict[str, str] = {}
+        if testing:
+            # Testing always uses permissive limits so automated integration
+            # tests (including Keploy replay) are not rate-limited out.
+            # These override any .env/OS values to guarantee test repeatability.
+            defaults = {
+                "RATELIMIT_REGISTER": "60/minute",
+                "RATELIMIT_LOGIN": "120/minute",
+                "RATELIMIT_AI_CHAT": "60/minute",
+                "RATELIMIT_AGENT_CHAT": "30/minute",
+                "RATELIMIT_GMAIL": "30/minute",
+            }
+        elif self.is_production:
+            defaults = {
+                "RATELIMIT_REGISTER": "3/minute",
+                "RATELIMIT_LOGIN": "5/minute",
+                "RATELIMIT_AI_CHAT": "10/minute",
+                "RATELIMIT_AGENT_CHAT": "5/minute",
+                "RATELIMIT_GMAIL": "10/minute",
+            }
+        # Development: keep the field-level defaults (10/20/30/15/20 per minute).
+
+        for field_name, default_value in defaults.items():
+            setattr(self, field_name, default_value)
 
         return self
 

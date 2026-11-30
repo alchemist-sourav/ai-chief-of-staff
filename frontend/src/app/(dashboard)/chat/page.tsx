@@ -20,6 +20,7 @@ interface Message {
   toolCalls?: ToolCallInfo[];
   pendingApprovalId?: string;
   executionSteps?: AgentStepLog[];
+  memoriesUsed?: string[];
 }
 
 export default function ChatPage() {
@@ -59,6 +60,7 @@ export default function ChatPage() {
         toolCalls: response.tool_calls_executed,
         pendingApprovalId: response.pending_approval_id,
         executionSteps: response.execution_steps,
+        memoriesUsed: response.memories_used,
       };
       setMessages((prev) => [...prev, assistantMessage]);
 
@@ -174,6 +176,18 @@ export default function ChatPage() {
                                 <span>Step {step.step}: {step.action_type} - {step.detail}</span>
                               </div>
                             ))}
+                          </div>
+                        )}
+                        {message.memoriesUsed && message.memoriesUsed.length > 0 && (
+                          <div className="mt-2 space-y-1">
+                            <p className="text-xs font-medium text-muted-foreground">Memories used:</p>
+                            <div className="flex flex-wrap gap-1">
+                              {message.memoriesUsed.map((mem, i) => (
+                                <Badge key={i} variant="outline" className="bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 text-xs">
+                                  {mem}
+                                </Badge>
+                              ))}
+                            </div>
                           </div>
                         )}
                       </div>

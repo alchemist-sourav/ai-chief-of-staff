@@ -39,4 +39,5 @@ async def create_or_update_memory(
         key=data.key,
         value=data.value,
         metadata_json=data.metadata_json,
+        is_active=data.is_active,
     )

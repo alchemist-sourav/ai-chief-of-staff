@@ -1,5 +1,5 @@
 from typing import List, Optional, Any
-from sqlalchemy import String, Boolean, JSON
+from sqlalchemy import String, Boolean, JSON, DateTime
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin, generate_uuid
 
@@ -14,6 +14,12 @@ class User(Base, TimestampMixin):
     hashed_password: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     preferences: Mapped[Optional[dict]] = mapped_column(JSON, default=dict, nullable=True)
+
+    # Gmail OAuth fields
+    gmail_access_token: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    gmail_refresh_token: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    gmail_connected_at: Mapped[Optional[DateTime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    gmail_scope: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
     # Relationships
     conversations: Mapped[List["Conversation"]] = relationship(

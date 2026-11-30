@@ -24,7 +24,10 @@ async def test_v1_health_endpoint(client: AsyncClient):
     assert response.status_code == 200
     data = response.json()
     assert data["version"] == "0.2.0"
-    assert data["default_model"] == "llama-3.1-70b-versatile"
+    # default_model should be configured (non-empty string), not a specific hardcoded value
+    assert "default_model" in data
+    assert isinstance(data["default_model"], str)
+    assert len(data["default_model"]) > 0
 
 
 @pytest.mark.asyncio

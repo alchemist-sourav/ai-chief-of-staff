@@ -3,7 +3,16 @@ import asyncio
 import pytest
 import pytest_asyncio
 from typing import AsyncGenerator
+from pathlib import Path
+from dotenv import load_dotenv
 from sqlalchemy.pool import StaticPool
+
+# Load .env into os.environ BEFORE importing the app, so that TESTING and
+# other variables are detectable via os.environ.get() in limiter.py and
+# config.py when get_settings() is first called (and cached by lru_cache).
+_env_path = Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(_env_path)
+
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from httpx import AsyncClient, ASGITransport
 
@@ -33,9 +42,19 @@ TEST_USER_PASSWORD = "testpassword123"
 
 @pytest_asyncio.fixture(scope="function", autouse=True)
 async def setup_test_db():
-    """Create all tables before each test, enforce foreign keys in SQLite, and clean up after."""
-    limiter.enabled = False
+    """Create all tables before each test, enforce foreign keys in SQLite, and clean up after.
+
+    Rate limiting is ENABLED during tests with permissive, environment-aware defaults
+    (see Settings.validate_rate_limits). The limiter storage is reset before each test
+    so that rate-limit counters do not leak between tests.
+    """
+    limiter.enabled = True
     sync_limiter_state()
+    # Reset SlowAPI in-memory storage so rate-limit counters do not leak across tests.
+    # Both the module-level limiter and the conditional_limiter's internal limiter
+    # are separate Limiter instances with independent storage; reset both.
+    for _limiter in (limiter, conditional_limiter._limiter):
+        _limiter.reset()
     async with test_engine.begin() as conn:
         await conn.exec_driver_sql("PRAGMA foreign_keys = ON;")
         await conn.run_sync(Base.metadata.create_all)

@@ -1,0 +1,577 @@
+"""Gmail API service for reading, parsing, and sending email.
+
+Uses Google Gmail API with offline access (refresh tokens) to support
+background operations. All tokens are decrypted via the encryption service
+and never exposed to the frontend.
+
+Scopes used:
+  - https://www.googleapis.com/auth/gmail.readonly
+  - https://www.googleapis.com/auth/gmail.send
+"""
+
+import base64
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone, timedelta
+from typing import AsyncGenerator, Optional, Dict, Any, List
+
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from sqlalchemy import update as sa_update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db, async_session_factory
+from app.services.encryption_service import decrypt_token, encrypt_token
+from app.core.config import get_settings
+
+settings = get_settings()
+logger = logging.getLogger("ai_chief_of_staff.gmail_service")
+
+
+class GmailService:
+    """Service for interacting with the Gmail API on behalf of a user."""
+
+    def __init__(self, user_id: str, session: Optional[AsyncSession] = None):
+        self.user_id = user_id
+        self.session = session
+        self._service = None
+
+    @asynccontextmanager
+    async def _db_session(self) -> AsyncGenerator[AsyncSession, None]:
+        """Yield the caller-provided session, or a fresh factory session.
+
+        Ensures GmailService operates on the same database as the caller
+        (for example, the approval execution request) instead of a separate
+        module-level engine, which previously caused connected-state mismatches
+        between the Gmail status endpoint and GmailService.
+        """
+        if self.session is not None:
+            yield self.session
+        else:
+            async with async_session_factory() as db_session:
+                yield db_session
+
+    async def _get_user_credentials(self) -> Optional[Dict[str, Any]]:
+        """Decrypt and return Gmail API credentials for the authenticated user.
+
+        Returns dict with 'access_token', 'refresh_token' (if available),
+        and 'gmail_connected_at'. Returns None if no credentials are stored.
+        """
+        async with self._db_session() as db_session:
+            from app.models.user import User
+            user = await db_session.get(User, self.user_id)
+            if not user or not user.gmail_access_token:
+                logger.debug(f"User {self.user_id}: no user or no gmail_access_token stored")
+                return None
+
+            try:
+                access_token = decrypt_token(user.gmail_access_token)
+
+                refresh_token = (
+                    decrypt_token(user.gmail_refresh_token)
+                    if user.gmail_refresh_token
+                    else None
+                )
+
+                connected_at = user.gmail_connected_at
+            except Exception as e:
+                logger.error(f"Failed to decrypt Gmail tokens for user {self.user_id}: {e}")
+                return None
+
+            logger.debug(f"User {self.user_id}: credentials decrypted successfully, connected_at={connected_at}")
+            return {
+                "access_token": access_token,
+                "refresh_token": refresh_token,
+                "connected_at": connected_at,
+                "user": user,
+            }
+
+    async def _build_service(self, access_token: str):
+        """Build a Gmail API service instance with the given access token."""
+        self._service = build(
+            "gmail",
+            "v1",
+            access_token=access_token,
+            static_discovery=False,
+        )
+
+    async def _refresh_access_token(self, refresh_token: str) -> Optional[Dict[str, Any]]:
+        """Refresh the access token using the refresh token.
+
+        Returns new token dict from Google, or None if refresh fails or
+        refresh token is invalid/expired.
+        """
+        token_url = "https://oauth2.googleapis.com/token"
+        payload = {
+            "client_id": settings.GOOGLE_CLIENT_ID or "",
+            "client_secret": settings.GOOGLE_CLIENT_SECRET or "",
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+        }
+
+        import httpx
+
+        async with httpx.AsyncClient() as client:
+            token_response = await client.post(token_url, data=payload)
+            if token_response.status_code != 200:
+                logger.error(f"Token refresh failed: {token_response.text}")
+                return None
+
+        return token_response.json()
+
+    async def connect(self) -> Optional[Dict[str, Any]]:
+        """Ensure Gmail service is connected for the user.
+
+        Fetches decrypted credentials, refreshes the access token if needed,
+        and builds a Gmail API service instance.
+
+        Returns:
+            Dict with 'service' (Gmail API instance) and 'user' (User entity),
+            or None if no credentials are found or refresh fails.
+        """
+        creds = await self._get_user_credentials()
+        if not creds:
+            logger.warning(f"User {self.user_id} has no connected Gmail account")
+            return None
+
+        access_token = creds["access_token"]
+        refresh_token = creds["refresh_token"]
+        user = creds["user"]
+
+        logger.debug(f"User {self.user_id}: connecting with access_token_len={len(access_token)}, refresh_token_len={len(refresh_token) if refresh_token else 0}")
+
+        # If we have a refresh token, attempt to verify/refresh the access token
+        if refresh_token:
+            new_tokens = await self._refresh_access_token(refresh_token)
+            if new_tokens:
+                # Update stored tokens with refreshed values
+                new_access = new_tokens.get("access_token")
+                new_refresh = new_tokens.get("refresh_token")
+
+                token_updates = {}
+
+                if new_access:
+                    token_updates["gmail_access_token"] = encrypt_token(new_access)
+
+                if new_refresh:
+                    token_updates["gmail_refresh_token"] = encrypt_token(new_refresh)
+
+                if token_updates:
+                    async with self._db_session() as db_session:
+                        from app.models.user import User
+
+                        await db_session.execute(
+                            sa_update(User)
+                            .where(User.id == self.user_id)
+                            .values(**token_updates)
+                        )
+                        await db_session.commit()
+
+                if not new_access:
+                    logger.error("Google token refresh returned no access token")
+                    return None
+
+                access_token = new_access
+                logger.debug(f"User {self.user_id}: token refreshed successfully, new access_token_len={len(access_token) if access_token else 0}")
+            else:
+                # Refresh token is expired/invalid - clear credentials
+                logger.warning(f"Refresh token expired for user {self.user_id}, clearing Gmail credentials")
+                async with self._db_session() as db_session:
+                    from app.models.user import User
+                    await db_session.execute(
+                        sa_update(User)
+                        .where(User.id == self.user_id)
+                        .values(
+                            gmail_access_token=None,
+                            gmail_refresh_token=None,
+                            gmail_connected_at=None,
+                            gmail_scope=None,
+                        )
+                    )
+                    await db_session.commit()
+                return None
+
+        # Build the Gmail service with the (possibly refreshed) access token
+        await self._build_service(access_token)
+
+        # Verify the token is valid by making a lightweight API call
+        try:
+            if self._service:
+                self._service.users().settings.getProfile(userId="me").execute()
+                logger.debug(f"User {self.user_id}: token verification successful")
+        except HttpError as e:
+            logger.error(f"Gmail API error during token verification for user {self.user_id}: status={e.status_code}, reason={e.reason}")
+            # If we have a refresh token, try refreshing again
+            if refresh_token:
+                new_tokens = await self._refresh_access_token(refresh_token)
+                if new_tokens:
+                    new_access = new_tokens.get("access_token")
+                    new_refresh = new_tokens.get("refresh_token")
+
+                    token_updates = {}
+
+                    if new_access:
+                        token_updates["gmail_access_token"] = encrypt_token(new_access)
+
+                    if new_refresh:
+                        token_updates["gmail_refresh_token"] = encrypt_token(new_refresh)
+
+                    if token_updates:
+                        async with self._db_session() as db_session:
+                            from app.models.user import User
+
+                            await db_session.execute(
+                                sa_update(User)
+                                .where(User.id == self.user_id)
+                                .values(**token_updates)
+                            )
+                            await db_session.commit()
+
+                    if not new_access:
+                        return None
+
+                    access_token = new_access
+                    await self._build_service(access_token)
+                else:
+                    return None
+            else:
+                return None
+
+        # Return service and user info
+        async with self._db_session() as db_session:
+            from app.models.user import User
+            user = await db_session.get(User, self.user_id)
+
+        logger.debug(f"User {self.user_id}: connect() successful, service built")
+        return {"service": self._service, "user": user}
+
+    async def retrieve_recent_emails(
+        self, max_results: int = 10, query: str = ""
+    ) -> List[Dict[str, Any]]:
+        """Retrieve recent emails from the user's Gmail inbox.
+
+        Args:
+            max_results: Maximum number of emails to retrieve (default: 10).
+            query: Gmail search query string (e.g., "is:unread", "from:example.com").
+
+        Returns:
+            List of email metadata dicts with id, threadId, subject, sender,
+            date, and snippet.
+        """
+        result = await self.connect()
+        if not result:
+            logger.warning(f"User {self.user_id} has no connected Gmail account")
+            return []
+
+        service, user = result
+
+        logger.debug(f"User {self.user_id}: retrieve_recent_emails called, max_results={max_results}, query='{query}'")
+
+        try:
+            # Build search query
+            search_query = query if query else "is:inbox"
+            logger.debug(f"User {self.user_id}: search_query='{search_query}'")
+
+            response = service.users().messages().list(
+                userId="me",
+                maxResults=max_results,
+                q=search_query,
+            ).execute()
+
+            messages = response.get("messages", [])
+            logger.debug(f"User {self.user_id}: Gmail API returned {len(messages)} messages, response: {response}")
+
+            email_summaries = []
+
+            for msg in messages:
+                # Fetch full message metadata
+                msg_data = service.users().messages().get(
+                    userId="me",
+                    id=msg["id"],
+                    format="metadata",
+                    metadataHeaders=["From", "To", "Subject", "Date"],
+                ).execute()
+
+                # Extract headers
+                headers = msg_data.get("payload", {}).get("headers", [])
+                header_dict = {h["name"]: h["value"] for h in headers}
+
+                # Decode body/snippet
+                snippet = msg.get("snippet", "")
+
+                # Parse date
+                date_str = header_dict.get("Date", "")
+                parsed_date = datetime.now(timezone.utc)
+                if date_str:
+                    try:
+                        from email.utils import parsedate_to_datetime
+                        parsed_date = parsedate_to_datetime(date_str)
+                    except Exception:
+                        pass
+
+                email_summaries.append({
+                    "id": msg["id"],
+                    "thread_id": msg.get("threadId"),
+                    "subject": header_dict.get("Subject", ""),
+                    "sender": header_dict.get("From", ""),
+                    "recipient": header_dict.get("To", ""),
+                    "date": parsed_date.isoformat() if parsed_date else None,
+                    "date_raw": date_str,
+                    "snippet": snippet,
+                    "labels": msg.get("labelIds", []),
+                    "importance": self._assess_importance(header_dict, snippet),
+                })
+
+            return email_summaries
+
+        except HttpError as e:
+            logger.error(f"Gmail API error retrieving emails for user {self.user_id}: status={e.status_code}, reason={e.reason}")
+            raise
+        except Exception as e:
+            logger.error(f"Unexpected error retrieving emails for user {self.user_id}: {type(e).__name__}: {e}")
+            raise
+
+    @staticmethod
+    def _assess_importance(headers: Dict[str, Any], snippet: str) -> str:
+        """Assess if an email is potentially important based on headers and content.
+
+        Heuristics:
+        - Contains words like "urgent", "important", "action required"
+        - Has a snippet with high-priority keywords
+        - Checked marked important in Gmail
+        """
+        text = (headers.get("Subject", "") + " " + snippet).lower()
+        urgent_kw = ["urgent", "important", "action required", "asap", "critical"]
+        if any(kw in text for kw in urgent_kw):
+            return "high"
+        # Check if marked important in Gmail
+        if headers.get("Importance") == "high" or "Importance:" in headers:
+            return "high"
+        return "normal"
+
+    async def read_email_full(self, email_id: str) -> Optional[Dict[str, Any]]:
+        """Read the full content of a specific email.
+
+        Args:
+            email_id: The Gmail message ID.
+
+        Returns:
+            Dict with parsed email metadata (headers, body, parts) or None.
+        """
+        result = await self.connect()
+        if not result:
+            return None
+
+        service, user = result
+
+        try:
+            msg_data = service.users().messages().get(
+                userId="me",
+                id=email_id,
+                format="full",
+            ).execute()
+
+            payload = msg_data.get("payload", {})
+            headers = payload.get("headers", [])
+            header_dict = {h["name"]: h["value"] for h in headers}
+
+            # Extract body from multipart or plain text
+            body = ""
+            body_html = ""
+            parts = payload.get("parts", [])
+
+            if parts:
+                for part in parts:
+                    mime_type = part.get("mimeType", "")
+                    if mime_type == "text/plain":
+                        data = part.get("body", {}).get("data", "")
+                        if data:
+                            body = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+                    elif mime_type == "text/html":
+                        data = part.get("body", {}).get("data", "")
+                        if data:
+                            body_html = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+                # If no parts matched, try the payload directly
+                if not body:
+                    data = payload.get("body", {}).get("data", "")
+                    if data:
+                        body = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+            else:
+                data = payload.get("body", {}).get("data", "")
+                if data:
+                    body = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+
+            # Parse date
+            date_str = ""
+            for h in headers:
+                if h["name"].lower() == "date":
+                    date_str = h["value"]
+                    break
+            from email.utils import parsedate_to_datetime
+            parsed_date = parsedate_to_datetime(date_str) if date_str else datetime.now(timezone.utc)
+
+            return {
+                "id": msg_data.get("id"),
+                "thread_id": msg_data.get("threadId"),
+                "subject": header_dict.get("Subject", ""),
+                "sender": header_dict.get("From", ""),
+                "recipient": header_dict.get("To", ""),
+                "date": parsed_date,
+                "date_raw": date_str,
+                "body": body,
+                "body_html": body_html,
+                "labels": msg_data.get("labelIds", []),
+                "snippet": msg_data.get("snippet", ""),
+            }
+
+        except HttpError as e:
+            logger.error(f"Gmail API error reading email {email_id} for user {self.user_id}: {e}")
+            raise
+        except Exception as e:
+            logger.error(f"Unexpected error reading email {email_id} for user {self.user_id}: {e}")
+            raise
+
+    async def send_email(
+        self,
+        recipient: str,
+        subject: str,
+        body: str,
+        body_html: Optional[str] = None,
+        approval_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Send an email via the Gmail API.
+
+        This method creates a Gmail API message and sends it. If an
+        approval_id is provided, it verifies that the user has approved
+        this specific send operation through the approval system.
+
+        Important: Per the project requirements, emails are NOT automatically
+        sent. This method must be called after explicit user approval via the
+        approval system. The actual send operation should be triggered by the
+        approval execution, not directly by the LLM.
+
+        Args:
+            recipient: Email address of the recipient.
+            subject: Email subject line.
+            body: Plain text body of the email.
+            body_html: Optional HTML body of the email.
+            approval_id: If provided, the approval request ID that authorizes this send.
+
+        Returns:
+            Dict with send result from Gmail API.
+
+        Raises:
+            HTTPException: If the user is not connected, token is invalid,
+                           or approval is not found/insufficient.
+        """
+        result = await self.connect()
+        if not result:
+            from fastapi import HTTPException, status
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Gmail account not connected. Please connect your Gmail account first.",
+            )
+
+        service, user = result
+
+        # If approval_id is provided, verify the approval
+        if approval_id:
+            from app.services.approval_service import ApprovalService, ApprovalNotFoundError
+
+            async with self._db_session() as db_session:
+                from app.models.approval import ApprovalRequest, ApprovalStatus
+
+                approval = await db_session.get(
+                    ApprovalRequest, approval_id
+                )
+                if not approval:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Approval request not found.",
+                    )
+                if approval.user_id != user.id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Approval request does not belong to this user.",
+                    )
+                if approval.status != ApprovalStatus.APPROVED.value:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Approval request is not in APPROVED status. User must approve first.",
+                    )
+
+        try:
+            # Create Gmail message
+            message_str = self._create_message(
+                sender=user.email,
+                to=recipient,
+                subject=subject,
+                body=body,
+                body_html=body_html,
+            )
+
+            # Encode message for Gmail API
+            encoded_message = base64.urlsafe_b64encode(message_str.encode("utf-8")).decode("utf-8")
+
+            # Send via Gmail API
+            send_response = service.users().messages().send(
+                userId="me",
+                body={"raw": encoded_message},
+            ).execute()
+
+            logger.info(f"Email sent successfully via Gmail API for user {user.id}: {send_response.get('id')}")
+            return {
+                "id": send_response.get("id"),
+                "thread_id": send_response.get("threadId"),
+                "message": "Email sent successfully",
+            }
+
+        except HttpError as e:
+            logger.error(f"Gmail API error sending email for user {user.id}: {e}")
+            error_detail = str(e)
+            if e.resp and e.resp.status == 403:
+                error_detail = "Permission denied: The user does not have permission to send email. "
+                error_detail += "This may be due to quota limits, disabled Gmail API, "
+                error_detail += "or the account being in a restricted state."
+            from fastapi import HTTPException, status
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Failed to send email via Gmail API: {error_detail}",
+            )
+        except Exception as e:
+            logger.error(f"Unexpected error sending email for user {user.id}: {e}")
+            raise
+
+    @staticmethod
+    def _create_message(sender: str, to: str, subject: str, body: str, body_html: Optional[str] = None) -> str:
+        """Create a MIME message string for the Gmail API.
+
+        Args:
+            sender: Email address of the sender.
+            to: Email address of the recipient.
+            subject: Email subject line.
+            body: Plain text body.
+            body_html: Optional HTML body.
+
+        Returns:
+            Raw MIME message encoded as base64url string.
+        """
+        from email.message import EmailMessage
+
+        msg = EmailMessage()
+        msg["To"] = to
+        msg["From"] = sender
+        msg["Subject"] = subject
+
+        if body_html:
+            msg.add_alternative(body_html, subtype="html")
+            msg.set_charset(None)
+            # Set payload as plain text, HTML as alternative
+            msg.set_payload(body, subtype="plain")
+        else:
+            msg.set_payload(body)
+
+        # Convert to raw string and base64url encode
+        raw_string = msg.as_string()
+        encoded = base64.urlsafe_b64encode(raw_string.encode("utf-8")).decode("utf-8")
+        return encoded

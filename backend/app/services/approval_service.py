@@ -8,6 +8,7 @@ from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonic
 from app.models.task import Task
 from app.schemas.approval import ApprovalExecutionResult
 from app.services.task_service import TaskService
+from app.services.gmail_service import GmailService
 
 logger = logging.getLogger("ai_chief_of_staff.approval_service")
 
@@ -221,7 +222,9 @@ class ApprovalService:
         try:
             if approval.action_type == "DELETE_TASK":
                 result = await ApprovalService._handle_delete_task(session, user_id, approval)
-            elif approval.action_type in ["PROPOSE_EXTERNAL_ACTION", "SEND_EMAIL", "SCHEDULE_EVENT", "EXTERNAL_API_CALL"]:
+            elif approval.action_type == "SEND_EMAIL":
+                result = await ApprovalService._handle_send_email(session, user_id, approval)
+            elif approval.action_type in ["PROPOSE_EXTERNAL_ACTION", "SCHEDULE_EVENT", "EXTERNAL_API_CALL"]:
                 result = await ApprovalService._handle_external_action(session, user_id, approval)
             else:
                 raise ApprovalError(f"Unsupported action type: {approval.action_type}")
@@ -286,6 +289,79 @@ class ApprovalService:
             "title": task_title,
             "deleted_at": datetime.now(timezone.utc).isoformat(),
         }
+
+    @staticmethod
+    async def _handle_send_email(
+        session: AsyncSession,
+        user_id: str,
+        approval: ApprovalRequest,
+    ) -> Dict[str, Any]:
+        """Guarded handler for SEND_EMAIL.
+
+        Sends an email via the Gmail API using the user's stored credentials.
+        Validates recipient, subject, and body before sending.
+        """
+        # Agent-created approvals wrap email fields in "parameters"; older
+        # requests store them directly at the top level.
+        proposed_payload = approval.proposed_payload or {}
+        parameters = proposed_payload.get("parameters")
+        if not isinstance(parameters, dict):
+            parameters = proposed_payload
+
+        # Support both 'to' (preferred) and 'recipient' (legacy) for recipient field
+        recipient = parameters.get("to") or parameters.get("recipient")
+        subject = parameters.get("subject")
+        body = parameters.get("body")
+        body_html = parameters.get("body_html")
+
+        if not recipient:
+            raise ValueError("Email payload missing required 'to' (or 'recipient').")
+        if not subject:
+            raise ValueError("Email payload missing required 'subject'.")
+        if not body:
+            raise ValueError("Email payload missing required 'body'.")
+
+        # Basic email validation
+        if "@" not in recipient or "." not in recipient.split("@")[-1]:
+            raise ValueError(f"Invalid recipient email address: {recipient}")
+
+        if not subject.strip():
+            raise ValueError("Email subject cannot be empty.")
+
+        if not body.strip():
+            raise ValueError("Email body cannot be empty.")
+
+        # Create GmailService instance for the user, reusing the request's
+        # database session so credentials are read from the same database that
+        # the Gmail status endpoint and the approval record live in.
+        gmail_service = GmailService(user_id, session=session)
+
+        try:
+            # Send the email using the user's Gmail credentials
+            send_result = await gmail_service.send_email(
+                recipient=recipient,
+                subject=subject,
+                body=body,
+                body_html=body_html,
+                approval_id=approval.id,  # Pass approval ID for verification
+            )
+
+            logger.info(f"Email sent successfully for approval {approval.id} to {recipient}")
+
+            return {
+                "sent": True,
+                "message_id": send_result.get("id"),
+                "thread_id": send_result.get("thread_id"),
+                "recipient": recipient,
+                "subject": subject,
+                "sent_at": datetime.now(timezone.utc).isoformat(),
+            }
+
+        except Exception as e:
+            # Re-raise the exception to be caught by the caller's exception handler
+            # which will transition the approval to FAILED state
+            logger.error(f"Failed to send email for approval {approval.id}: {e}")
+            raise
 
     @staticmethod
     async def _handle_external_action(
