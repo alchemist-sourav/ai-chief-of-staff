@@ -1,64 +1,77 @@
 # AI Chief of Staff — Project Status and Roadmap
 
-This document reports the current implementation status of the repository. For setup and usage, see the root `README.md`. For the live API, start the backend and open `/docs` (Swagger UI).
+> Product requirements: [EMAIL_INTELLIGENCE_PRODUCT_CHARTER.md](EMAIL_INTELLIGENCE_PRODUCT_CHARTER.md). This roadmap is not proof of implementation; status must be updated from current source and actual verification.
 
-## A. Implemented features
+## Product priority
+1. Per-user Gmail OAuth.
+2. Automatic incremental email synchronization.
+3. AI classification: Important / Normal / Spam / Suspicious.
+4. Independent Needs Reply detection.
+5. Summaries, action items and deadlines.
+6. Suggested reply drafts.
+7. Explicit approval before sending through the same user's Gmail.
+8. n8n scheduled orchestration calling FastAPI.
 
-| Feature | Description | Verification |
-|---|---|---|
-| User authentication | JWT-based authentication with register/login flows; bcrypt password hashing (SHA-256 pre-hash for >72-byte passwords, legacy-hash transparent upgrade on login) | Backend tests pass (auth tests) |
-| Conversation Management | Create, list, and message history with user isolation; IDOR prevention via `user_id` verification | Backend tests pass |
-| Task Management | Full CRUD with status (`TODO`/`IN_PROGRESS`/`DONE`/`ARCHIVED`), priority (`LOW`/`MEDIUM`/`HIGH`/`URGENT`), due dates | Backend tests pass |
-| Personal Memory | Structured storage/retrieval of user preferences and facts (category-key-value), injected into agent context | Backend tests pass |
-| AI Chat | Multi-turn conversational chat with Groq LLM, memory injection, history persistence | Backend tests pass |
-| Autonomous Agent | Multi-step tool execution with memory context, approval guardrails, step cap | Backend tests pass |
-| Approval System | Human-in-the-loop safety for external actions (task deletion, external proposals, n8n workflow triggering) with approve/reject; `PENDING` → `APPROVED`/`REJECTED` → `EXECUTING` → `EXECUTED`/`FAILED`; canonical payload-hash tamper detection; duplicate-execution prevention; cross-user isolation. | Backend tests pass (n8n approval lifecycle tests) |
-| Health Checks | `/api/health` and `/api/v1/health` with live DB connectivity check; Groq config verification | Backend tests pass |
-| Rate Limiting | Environment-aware per-endpoint SlowAPI limits (429 + `Retry-After`), independent buckets per endpoint | Backend tests pass |
-| Security Hardening | IDOR prevention, error-disclosure controls, strict production `SECRET_KEY`/CORS validation, security headers | Backend tests pass |
-| Gmail OAuth 2.0 | PKCE connect flow, callback, status, disconnect; Fernet-encrypted token storage; `gmail.readonly` + `gmail.send` scopes | Backend tests pass; live delivery not manually verified during this review |
-| Gmail Reading | List recent emails; read full message by ID | Backend tests pass |
-| Approval-Controlled Sending | `POST /auth/gmail/send-request` creates PENDING approval; email sent only on explicit approval (`POST /approvals/{id}/approve`) | Backend tests pass |
-| Frontend | Next.js 14 App Router: login/register, dashboard, chat, tasks, memory, approvals, settings pages; axios client with JWT interceptor | typecheck, lint, build pass |
-| n8n Integration | Backend: API endpoints, n8nService, approval lifecycle, tools, idempotency, 47/47 tests passing; Frontend: automations page with natural language trigger, typecheck/lint/build pass; Integration: allowlist enforcement, payload-hash tamper detection, user isolation. | Backend tests pass (47/47), frontend typecheck/lint/build pass |
-| Natural Language Workflow Interaction | Users describe workflows in plain English; backend AI generates structured payloads from schema; approval page shows human-readable summary with "Show technical details" toggle for raw JSON. | Frontend typecheck/lint/build pass; backend generate-proposal endpoint implemented |
+Generic natural-language workflow triggering is secondary and must not replace Gmail intelligence.
 
-## B. Partially implemented
+## Status policy
+- **Verified implemented:** source exists and relevant tests/runtime checks were actually run.
+- **Implemented, mocked tests only:** tests pass with external services mocked; live integration is unverified.
+- **Partially implemented:** some behavior exists but acceptance criteria are incomplete.
+- **Not implemented:** no supporting implementation found.
+- **Not verified:** evidence is insufficient.
 
-| Area | State | Gap |
-|---|---|---|
-| Playwright E2E | 7 spec files under `frontend/tests/e2e/` | Require both dev servers running; no CI wiring |
-| Frontend settings page | Profile / Notifications / Change Password tabs are UI stubs | Backend endpoints not yet implemented |
-| Memory "delete" | Frontend deactivates by re-creating with `is_active=false` | No dedicated backend delete endpoint |
+Never copy historical test totals into a current status report without rerunning commands and recording actual output.
 
-## C. Not implemented (planned)
+## Feature evidence required
+| Capability | Required evidence |
+|---|---|
+| Gmail OAuth | Per-user connect/callback/status/disconnect, encrypted token persistence; live OAuth reported separately |
+| Gmail read | GmailService retrieves messages through owning user's credentials |
+| Email persistence | User-scoped records, unique Gmail message IDs, safe content handling |
+| Incremental sync | Cursor/history tracking, pagination, duplicate prevention, expired-cursor fallback |
+| Classification | Validated AI output for all four categories with confidence and rationale |
+| Needs Reply | Independent yes/no/uncertain decision and explanation |
+| Summaries/actions | Faithful summary and action/deadline extraction with uncertainty handling |
+| Suggested replies | Thread-aware draft generation, persisted and editable |
+| Approval-gated send | Exact payload approval, ownership, changed-payload invalidation, GmailService send |
+| n8n scheduler | Authenticated trigger, backend-selected eligible users, idempotency, partial-failure reporting |
+| Gmail Intelligence UI | Four category views, Needs Reply view, detail, sync state, draft review |
+| Security | Prompt-injection tests, user isolation, no credentials or full bodies sent to n8n |
 
-- Google Calendar integration
-- Email-based task extraction
-- Backend-backed user preferences and notification settings
-- Vector-search (RAG) memory retrieval (current retrieval is application-level)
-- Distributed (e.g. Redis) rate-limit storage (currently in-memory)
-- Frontend Gmail connect / email UI pages
+## Prioritized MVP roadmap
+### P0 — Core email vertical slice
+- [ ] Audit current branch and preserve existing working features.
+- [ ] Verify per-user Gmail OAuth and encrypted token storage.
+- [ ] Implement/verify incremental sync and duplicate prevention.
+- [ ] Implement structured four-way AI classification.
+- [ ] Implement independent Needs Reply detection.
+- [ ] Implement summaries and action/deadline extraction.
+- [ ] Persist analysis and sync state.
+- [ ] Build Gmail Intelligence dashboard and email detail.
+- [ ] Generate and edit suggested replies.
+- [ ] Enforce explicit ApprovalService approval before sending.
+- [ ] Verify sending uses the same user's Gmail OAuth connection.
 
-## D. Testing status
+### P0 — n8n orchestration
+- [ ] Export and back up live n8n Cloud workflow.
+- [ ] Replace/repurpose legacy Gmail-node workflow with Schedule Trigger → authenticated FastAPI request.
+- [ ] Ensure FastAPI selects eligible users; n8n does not pass arbitrary user IDs.
+- [ ] Verify idempotency, bounded retries, partial failure and application-level status.
+- [ ] Run a live n8n Cloud execution.
 
-- Backend: `cd backend && python -m pytest tests/ -v` — 193 passed, 0 failed (latest full run).
-- Frontend: `npm run lint`, `npm run typecheck`, `npm run build` — all PASS.
-- E2E: `npx playwright test` from `frontend/` with both servers running (7 spec files).
+### P1 — Reliability and hardening
+- [ ] Prompt-injection and malformed LLM-output tests.
+- [ ] Gmail rate-limit and expired-cursor recovery.
+- [ ] Safe HTML rendering and sensitive-data logging review.
+- [ ] Performance baseline and measured improvements.
+- [ ] Deployment and operations documentation.
 
-## E. Known limitations / technical debt
+### Deferred until core flow works
+- Gmail Pub/Sub push notifications.
+- Advanced autonomous email actions.
+- Automatic archive/delete/label behavior.
+- Calendar integration and unrelated workflow-builder expansion.
 
-- In-memory rate limiting (single-instance only).
-- `frontend/next.config.js` allows remote images from any HTTPS host (`hostname: '**'`) — tighten before production.
-- JWT stored in `localStorage` (readable by XSS) — standard for this stack, noted trade-off.
-- OAuth state/PKCE verifier in in-memory cache; replace with Redis/DB in production.
-- Sidebar version label (`v0.2.0`) vs `package.json` (`0.1.0`) drift.
-
-## F. Roadmap
-
-1. Google Calendar integration (OAuth + event read/write behind approvals).
-2. n8n workflow automation integration — **IMPLEMENTED** (backend API, frontend UI with natural language trigger, approval lifecycle, security measures).
-3. Natural language workflow interaction — **IMPLEMENTED** (AI-powered payload generation from plain English, human-readable approval summaries, technical details toggle).
-4. Backend-backed user preferences and notifications.
-5. Production hardening: Redis-backed rate limiting, tighter image/CORS config, deployment guide.
-6. Frontend Gmail connect / email UI pages.
+## Verification record
+For each run, record date, branch/commit, exact command, actual result/test count, mocked vs integration vs live status, and remaining blockers. No completion claims are made without fresh evidence.
