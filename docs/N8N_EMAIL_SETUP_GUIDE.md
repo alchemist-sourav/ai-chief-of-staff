@@ -1,151 +1,69 @@
-# n8n Email Automation Setup Guide
+# Gmail Intelligence Automation — n8n Cloud Setup
 
-This guide explains how to deploy and configure the n8n email automation workflow for the AI Chief of Staff integration.
+> Authoritative requirements: [Email Intelligence Product Charter](EMAIL_INTELLIGENCE_PRODUCT_CHARTER.md).
 
-## Prerequisites
+## Goal
+Configure n8n Cloud to schedule email analysis by calling FastAPI. Each user's Gmail OAuth connection stays inside the backend.
 
-- n8n instance running (see [n8n installation docs](https://n8n.io) for binary or Docker options)
-- A Gmail account authorized in n8n via OAuth2 (see "Gmail Credential Setup" below)
-- Backend configured with n8n integration enabled (see `N8N_INTEGRATION.md`)
-- Backend environment variables set (`N8N_ENABLED`, `N8N_BASE_URL`, `N8N_WORKFLOWS_JSON`)
+## Before editing the live workflow
+1. Open the existing Daily Email workflow in n8n Cloud.
+2. Export/download its JSON as a backup.
+3. Preserve the original workflow and execution history until replacement is verified.
+4. Confirm deployed backend URL and actual service-auth mechanism from current code.
+5. Never paste OAuth tokens, API keys or secrets into workflow fields that may be exported or committed.
 
-## Step 1: Import the Workflow JSON
-
-1. In your n8n instance, navigate to **Workflows → Import**.
-2. Click **Choose File** and select `docs/N8N_EMAIL_WORKFLOW.json` from the AI Chief of Staff repository.
-3. Click **Import**. The workflow "AI Chief of Staff - Send Email" will appear in your workflow list.
-4. Turn the workflow **on** (toggle the switch at the top right).
-
-## Step 2: Configure Google Gmail Credentials
-
-The workflow uses n8n's Google Gmail node to send emails. This node requires OAuth2 credentials:
-
-1. In n8n, go to **Credentials → OAuth2 → Gmail** (or **Add new credential → Gmail**).
-2. Click **Connect Account** and follow the Google OAuth2 consent flow.
-   - You'll be asked to select the Gmail account and grant permissions (`gmail.send`, `gmail.readonly`).
-   - After authorization, n8n will store the refresh token and can send emails on behalf of that account.
-3. Select the newly created credential in the "Send Email" node of the imported workflow.
-4. **Verify**: Send a test message from the n8n workflow editor (the workflow's "Webhook" node can be triggered with a test payload from the editor).
-
-**Important**: The email will be sent from the Gmail account you authorized in step 2. All emails triggered through this workflow will come from that address. This is a n8n-level limitation — the Chief of Staff backend does not per-user configure the Gmail sender; it's set at the n8n credential level.
-
-## Step 3: Configure the Webhook URL
-
-The workflow's Webhook node listens for POST requests at the path `email-trigger`. The full URL is constructed by the backend:
-
-```
-{BASE_URL}/webhook/email-trigger?workflow_id={workflow_id}&request_id={request_id}&user_id={user_id}&reason={reason}
+## Target node layout
+```text
+Schedule Trigger
+  → HTTP Request (POST to exact FastAPI scheduled-sync endpoint)
+  → evaluate application response
+  → complete success / partial success / failure
 ```
 
-Where:
-- `BASE_URL` is your n8n instance URL (e.g., `https://n8n.yourdomain.com` or `http://localhost:5678`)
-- The query parameters are added by the Chief of Staff backend when triggering the workflow
+Endpoint URL and authentication are placeholders until confirmed from backend source. Do not guess a route or invent a secret name.
 
-**No manual URL configuration is needed in n8n** — the workflow's Webhook node automatically receives whatever path it's deployed at (`email-trigger`). The backend constructs the full URL with the query parameters.
+## Required behavior
+- n8n triggers a sync run; it does not choose users in the request body.
+- FastAPI selects users with Gmail connected and automatic analysis enabled.
+- FastAPI fetches mail through each user's own encrypted OAuth credentials.
+- Backend performs incremental sync, deduplication, four-way classification, Needs Reply detection, summaries and action/deadline extraction.
+- n8n receives aggregate run status/counts only.
+- No Gmail node, shared Gmail OAuth credential or direct Gmail API call is used for this triage flow.
+- Suggested replies are drafts. Sending requires explicit ApprovalService approval and GmailService sends through the same user's account.
 
-**To test the webhook manually** (e.g., with curl):
+## Configure n8n Cloud
+1. Create or repurpose a workflow named **AI Chief of Staff — Scheduled Gmail Intelligence**.
+2. Add a Schedule Trigger with a cadence appropriate for the MVP and Gmail API quota.
+3. Add an HTTP Request node using the exact endpoint/auth contract verified in backend code.
+4. Store service credentials in n8n credentials/secrets, not fixed expressions or exported JSON.
+5. Handle complete success, partial success and failure. HTTP 200 alone is not proof of application success.
+6. Configure bounded retries only for retryable responses. Do not blindly retry ambiguous runs unless backend idempotency makes it safe.
+7. Test with a connected test account and inspect backend logs for run ID and per-user outcomes.
+8. Enable only after end-to-end verification.
 
-```bash
-curl -X POST https://n8n.yourdomain.com/webhook/email-trigger \
-  -H "Content-Type: application/json" \
-  -d '{
-        "event": "ai_chief_of_staff.workflow.trigger",
-        "workflow": {"id": "daily_email"},
-        "input": {"recipient": "user@example.com", "subject": "Test", "body": "Hello world"},
-        "metadata": {"source": "ai_chief_of_staff", "approval_required": true},
-        "request_id": "test-rec-001",
-        "user_id": "user-123",
-        "reason": "Test email trigger"
-      }'
-```
+## Legacy Send Email workflow
+The old workflow contains a Google Gmail Send Email node using an n8n-owned credential. Messages originate from that configured account, not each AI Chief of Staff user's account. Do not use it for personal inbox triage or sending. Keep it backed up and separate/disabled during migration; do not delete history or credentials until replacement testing and explicit cleanup approval.
 
-You should see the n8n workflow execute, and the "Send Email" node should attempt to send the email using the configured Gmail credentials.
-
-## Step 4: Backend Environment Configuration
-
-Ensure your `backend/.env` has the n8n integration enabled:
-
-```
-N8N_ENABLED=true
-N8N_BASE_URL=https://n8n.yourdomain.com  # or http://localhost:5678 for dev
-N8N_WEBHOOK_AUTH_HEADER=Authorization
-N8N_WEBHOOK_AUTH_VALUE=Bearer your-secret-token
-N8N_REQUEST_TIMEOUT_SECONDS=30
-N8N_MAX_RESPONSE_BYTES=1048576
-N8N_WORKFLOWS_JSON={"daily_email":{"name":"Daily Email","description":"Sends a daily email summary","webhook_path":"email-trigger","enabled":true}}
-```
-
-- `N8N_BASE_URL` must match your n8n instance URL.
-- `N8N_WORKFLOWS_JSON` must include `daily_email` (or your chosen workflow identifier) with `webhook_path: "email-trigger"`.
-- The `webhook_path` must match the n8n workflow's webhook path (`email-trigger`) exactly.
-
-## Step 5: End-to-End Test Flow
-
-### 1. Create approval request
-
-```bash
-curl -X POST https://localhost:8000/api/v1/automations/workflows/daily_email/request \
-  -H "Authorization: Bearer your-jwt-token" \
-  -H "Content-Type: application/json" \
-  -d '{
-        "input": {"recipient": "user@example.com", "subject": "Daily Summary", "body": "Summary of your tasks for today."},
-        "reason": "Daily task summary"
-      }'
-```
-
-Expected response: `{ "workflow_id": "daily_email", "workflow_name": "Daily Email", "status": "PENDING", "approval_id": "..." }`
-
-### 2. Approve the request
-
-```bash
-curl -X POST https://localhost:8000/api/v1/approvals/{approval_id}/approve \
-  -H "Authorization: Bearer your-jwt-token"
-```
-
-Expected: Approval transitions to `APPROVED`, then backend executes the webhook.
-
-### 3. n8n workflow executes
-
-The n8n workflow receives the webhook, sends the email via Gmail, and returns a result. The backend normalizes the result and transitions the approval to `EXECUTED` or `FAILED`.
-
-### 4. Check the result
-
-```bash
-curl -X GET https://localhost:8000/api/v1/automations/history \
-  -H "Authorization: Bearer your-jwt-token"
-```
-
-You should see the execution record with the appropriate status and the message ID from Gmail.
-
-## Step 6: Security Checklist
-
-- [ ] n8n Gmail credentials are set up and the authorized Gmail account is trusted.
-- [ ] `N8N_WORKFLOWS_JSON` only includes workflows that are safe to trigger (the `daily_email` workflow only sends email, no arbitrary actions).
-- [ ] `N8N_BASE_URL` uses `https://` in production; `http://localhost` is exempt for development.
-- [ ] The n8n workflow's webhook path (`email-trigger`) is not guessable or accessible without going through the approval system.
-- [ ] Cross-user approval isolation is enforced (a user cannot approve another user's request).
-- [ ] Canonical payload hash verification is active (default behavior; cannot be disabled).
+## Manual verification
+- [ ] Backup JSON exported.
+- [ ] Schedule trigger fires.
+- [ ] FastAPI rejects missing/invalid service authentication.
+- [ ] FastAPI selects eligible users itself.
+- [ ] A test user's new email is fetched and analyzed.
+- [ ] Repeated run does not duplicate email or analysis.
+- [ ] User data remains isolated.
+- [ ] Partial failure is reported accurately.
+- [ ] n8n receives no OAuth tokens or full email bodies.
+- [ ] Suggested reply appears in dashboard.
+- [ ] Sending requires explicit approval and uses connected user's Gmail.
 
 ## Troubleshooting
-
-| Issue | Likely Cause | Fix |
-|---|---|---|
-| `UNKNOWN` status after approval | Webhook timeout | Increase `N8N_REQUEST_TIMEOUT_SECONDS`; check n8n connectivity |
-| `FAILED: Unable to connect` | n8n unreachable or auth mismatch | Verify `N8N_BASE_URL`, `N8N_WEBHOOK_AUTH_HEADER`/`VALUE`, and n8n reachability |
-| Email sent from unexpected address | n8n Gmail credentials configured to a different account | Reconfigure the Google Gmail credential in n8n to the desired sending account |
-| `PayloadTamperedError` | Payload modified between approval creation and execution | Ensure no modifications to the proposed payload between steps 1 and 4 |
-| Workflow not appearing in catalogue | `webhook_path` in `N8N_WORKFLOWS_JSON` doesn't match n8n workflow path | Set `webhook_path: "email-trigger"` in the allowlist JSON |
-
-## Frequently Asked Questions
-
-**Q: Can I use per-user Gmail accounts instead of a shared n8n Gmail account?**
-A: Not directly with the current n8n Google Gmail node design. The node uses credentials configured at the n8n level. Per-user Gmail sending would require the backend (Chief of Staff) to send the email via `GmailService`, which is the existing direct `SEND_EMAIL` pathway. This n8n workflow pathway uses the n8n-configured Gmail account.
-
-**Q: Can I customize the email sending behavior (e.g., attachments, priority)?**
-A: The current workflow supports plain text and HTML body text. For attachments or other MIME features, you would need to extend the n8n workflow's "Send Email" node configuration or use a different n8n node (e.g., an "SMTP" node with appropriate credentials).
-
-**Q: What happens if the n8n Gmail node fails to send the email?** 
-A: The workflow's error handler captures the failure, sets `execution_status: FAILED`, and the backend transitions the approval to `FAILED` with the error message from the Gmail API.
-
-**Q: Do I need to configure CORS or auth for the n8n webhook?**
-A: The webhook is called internally by the Chief of Staff backend (which sends an auth header if `N8N_WEBHOOK_AUTH_HEADER/VALUE` are configured). If you want to test the webhook with curl or Postman without the auth header, you can set `N8N_WEBHOOK_AUTH_VALUE` to empty or configure the backend to not require auth for development.
+| Symptom | Check |
+|---|---|
+| Workflow remains offline | Confirm n8n Cloud is reachable and workflow enabled. |
+| Backend returns 401/403 | Check exact service-auth header/credential in backend and n8n. |
+| No users processed | Confirm Gmail is connected and automatic analysis enabled for a user. |
+| Emails repeat | Inspect per-user cursor persistence and (user_id, gmail_message_id) uniqueness. |
+| HTTP 200 but job reports failure | Inspect response body; application status takes precedence over transport status. |
+| Some users fail | Inspect per-user outcomes; retry only failed idempotent work. |
+| Email sent from shared account | Stop legacy Gmail-node workflow; approved sending must use backend GmailService and user's OAuth. |
