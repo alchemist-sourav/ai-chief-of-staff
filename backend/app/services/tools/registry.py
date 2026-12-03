@@ -17,6 +17,9 @@ from app.services.tools.memory_tools import (
 from app.services.tools.approval_tools import (
     ProposeExternalActionTool,
 )
+from app.services.tools.n8n_tools import (
+    TriggerN8NWorkflowTool,
+)
 
 logger = logging.getLogger("ai_chief_of_staff.tools.registry")
 
@@ -111,6 +114,7 @@ def create_default_registry() -> ToolRegistry:
     registry.register(SaveMemoryTool())
     registry.register(RetrieveMemoryTool())
     registry.register(ProposeExternalActionTool())
+    registry.register(TriggerN8NWorkflowTool())
     return registry
 
 

@@ -1,0 +1,184 @@
+{
+  "name": "AI Chief of Staff - Send Email",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "email-trigger",
+        "responseMode": "onReceived",
+        "responseHeaders": [],
+        "options": {}
+      },
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        250,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "boolean": [],
+          "number": [],
+          "string": [
+            {
+              "name": "recipient",
+              "value": "={{$json[\"recipient\"] || $json[\"input\"][\"recipient\"] || \"\"}}"
+            },
+            {
+              "name": "subject",
+              "value": "={{$json[\"subject\"] || $json[\"input\"][\"subject\"] || \"\"}}"
+            },
+            {
+              "name": "body",
+              "value": "={{$json[\"body\"] || $json[\"input\"][\"body\"] || \"\"}}"
+            }
+          ],
+          "object": []
+        }
+      },
+      "name": "Extract Email Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "authCode": "GMAIL_AUTH_CODE",
+        "responseFormat": "json",
+        "fromEmail": "",
+        "toEmail": "={{ $json[\"recipient\"] }}",
+        "subject": "={{ $json[\"subject\"] }}",
+        "htmlBody": "={{ $json[\"body\"] }}",
+        "textBody": "={{ $json[\"body\"] }}",
+        "saveToSentItems": true
+      },
+      "name": "Send Email",
+      "type": "n8n-nodes-base.googleGmail",
+      "typeVersion": 1,
+      "position": [
+        750,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "boolean": [],
+          "number": [],
+          "string": [
+            {
+              "name": "execution_status",
+              "value": "COMPLETED"
+            },
+            {
+              "name": "n8n_message_id",
+              "value": "={{ $node[\"Send Email\"].json[\"id\"] }}"
+            },
+            {
+              "name": "n8n_thread_id",
+              "value": "={{ $node[\"Send Email\"].json[\"threadId\"] }}"
+            }
+          ],
+          "object": []
+        }
+      },
+      "name": "Set Result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "case": "error"
+      },
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "message": "Email sending failed: {{ $json[\"error\"] || \"Unknown error\" }}",
+        "execution_status": "FAILED",
+        "n8n_message_id": "",
+        "n8n_thread_id": ""
+      },
+      "name": "Set Failed Result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [
+        1250,
+        150
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Email Fields",
+            "type": "normal",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Email Fields": {
+      "main": [
+        [
+          {
+            "node": "Send Email",
+            "type": "normal",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email": {
+      "main": [
+        [
+          {
+            "node": "Set Result",
+            "type": "onSuccess",
+            "index": 0
+          },
+          {
+            "node": "Error Handler",
+            "type": "onError",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Handler": {
+      "main": [
+        [
+          {
+            "node": "Set Failed Result",
+            "type": "normal",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionTimeout": 3600
+  }
+}

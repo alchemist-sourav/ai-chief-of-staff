@@ -18,8 +18,9 @@ class User(Base, TimestampMixin):
     # Gmail OAuth fields
     gmail_access_token: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     gmail_refresh_token: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    gmail_user_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     gmail_connected_at: Mapped[Optional[DateTime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    gmail_scope: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    gmail_scope: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     # Relationships
     conversations: Mapped[List["Conversation"]] = relationship(

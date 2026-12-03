@@ -1,78 +1,250 @@
 'use client';
 
 import { useAuth } from '@/lib/auth';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { User, Shield, Bell, Database, LogOut, Key, Loader2 } from 'lucide-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  User,
+  Shield,
+  Bell,
+  Database,
+  Mail,
+  LogOut,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  Lock,
+  RefreshCw,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import { cn } from '@/lib/utils';
 import { api } from '@/lib/api';
-import type { User as UserType, Task, UserMemory, Conversation } from '@/types/api';
+
+const GMAIL_ERROR_MESSAGES: Record<string, string> = {
+  access_denied: 'You cancelled the Google authorization request. No changes were made to your account.',
+  state_expired: 'Your Gmail authorization session expired. Please try connecting again.',
+  invalid_state: 'The authorization session could not be verified. Please start the connection again.',
+  missing_parameters: 'Google did not return the required authorization parameters. Please try again.',
+  token_exchange_failed: 'Google rejected the authorization code exchange. Verify OAuth client settings and try again.',
+  token_exchange_network_error: 'Could not reach Google authentication servers. Please try again shortly.',
+  invalid_grant: 'The authorization code was already used or expired. Please try connecting again.',
+  redirect_uri_mismatch: 'The configured redirect URI does not match Google Cloud Console settings.',
+  persistence_failed: 'Your Gmail account was authorized, but credentials could not be saved. Please try again.',
+};
+
+function mapGmailErrorReason(reason: string | null): string {
+  if (!reason) {
+    return 'Unable to complete Gmail connection. Please try again.';
+  }
+  return GMAIL_ERROR_MESSAGES[reason] || 'Unable to complete Gmail connection. Please try again.';
+}
 
 export default function SettingsPage() {
-  const { user, logout, refreshUser } = useAuth();
+  const { user, logout } = useAuth();
   const [activeTab, setActiveTab] = useState('profile');
   const [isLoading, setIsLoading] = useState(false);
   const [storageStats, setStorageStats] = useState({ tasks: 0, memories: 0, conversations: 0, approvals: 0 });
+  const [storageStatsLoaded, setStorageStatsLoaded] = useState(false);
+  const [gmail, setGmail] = useState<{
+    statusLoading: boolean;
+    connected: boolean;
+    connecting: boolean;
+    disconnecting: boolean;
+    userEmail: string | null;
+    connectedAt: string | null;
+    scope: string | null;
+    error: string | null;
+  }>({
+    statusLoading: true,
+    connected: false,
+    connecting: false,
+    disconnecting: false,
+    userEmail: null,
+    connectedAt: null,
+    scope: null,
+    error: null,
+  });
+  const [isDisconnectDialogOpen, setIsDisconnectDialogOpen] = useState(false);
 
-  const profileData = {
+  const [profileData, setProfileData] = useState({
     full_name: user?.full_name || '',
     email: user?.email || '',
     timezone: 'America/New_York',
     language: 'en',
-  };
+  });
 
-  const notificationsData = {
+  const [notificationsData, setNotificationsData] = useState({
     email_notifications: true,
     task_reminders: true,
     approval_requests: true,
     weekly_summary: false,
-  };
+  });
 
-  const securityData = {
+  const [securityData, setSecurityData] = useState({
     current_password: '',
     new_password: '',
     confirm_password: '',
-  };
+  });
 
-  const fetchStorageStats = async () => {
+  useEffect(() => {
+    if (user) {
+      setProfileData((prev) => ({
+        ...prev,
+        full_name: user.full_name || '',
+        email: user.email || '',
+      }));
+    }
+  }, [user]);
+
+  const refreshGmailStatus = useCallback(async () => {
+    setGmail((prev) => ({ ...prev, statusLoading: true }));
     try {
-      const [tasks, memories, conversations, approvals] = await Promise.all([
-        api.getTasks({ limit: 1000 }),
-        api.getMemories({ limit: 1000 }),
-        api.getConversations({ limit: 1000 }),
-        api.getApprovals({ limit: 1000 }),
-      ]);
-      setStorageStats({
-        tasks: tasks.length,
-        memories: memories.length,
-        conversations: conversations.length,
-        approvals: approvals.length,
-      });
+      const result = await api.gmailStatus();
+      setGmail((prev) => ({
+        ...prev,
+        statusLoading: false,
+        connected: result.connected,
+        connecting: false,
+        disconnecting: false,
+        userEmail: result.connected ? result.user_email || null : null,
+        connectedAt: result.connected ? result.connected_at || null : null,
+        scope: result.connected ? result.scope || null : null,
+      }));
     } catch (error) {
-      console.error('Failed to fetch storage stats:', error);
+      console.error('Failed to refresh Gmail status:', error);
+      setGmail((prev) => ({
+        ...prev,
+        statusLoading: false,
+        connecting: false,
+        disconnecting: false,
+        error: 'Unable to load Gmail connection status from the server.',
+      }));
+    }
+  }, []);
+
+  // Fetch storage stats only when the Data tab is active
+  useEffect(() => {
+    if (activeTab !== 'data' || storageStatsLoaded || !user) return;
+    const fetchStorageStats = async () => {
+      try {
+        const [tasks, memories, conversations, approvals] = await Promise.all([
+          api.getTasks({ limit: 100 }),
+          api.getMemories({ limit: 100 }),
+          api.getConversations({ limit: 100 }),
+          api.getApprovals({ limit: 100 }),
+        ]);
+        setStorageStats({
+          tasks: tasks.length,
+          memories: memories.length,
+          conversations: conversations.length,
+          approvals: approvals.length,
+        });
+        setStorageStatsLoaded(true);
+      } catch (error) {
+        console.error('Failed to fetch storage stats:', error);
+      }
+    };
+    fetchStorageStats();
+  }, [activeTab, storageStatsLoaded, user]);
+
+  // Handle backend OAuth callback redirect (?tab=gmail&gmail=connected|error&reason=...) and initial Gmail status
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    const gmailParam = params.get('gmail');
+    const reasonParam = params.get('reason');
+
+    if (tabParam === 'gmail') {
+      setActiveTab('gmail');
+    }
+
+    if (gmailParam === 'connected') {
+      toast.success('Gmail account connected successfully');
+      setGmail((prev) => ({ ...prev, error: null }));
+      window.history.replaceState({}, document.title, '/settings?tab=gmail');
+    } else if (gmailParam === 'error') {
+      const message = mapGmailErrorReason(reasonParam);
+      setGmail((prev) => ({ ...prev, error: message, connecting: false }));
+      toast.error(message);
+      window.history.replaceState({}, document.title, '/settings?tab=gmail');
+    }
+
+    if (user) {
+      refreshGmailStatus();
+    }
+  }, [user, refreshGmailStatus]);
+
+  const handleConnectGmail = async () => {
+    if (gmail.connecting) return;
+    setGmail((prev) => ({ ...prev, connecting: true, error: null }));
+    try {
+      const result = await api.gmailConnect();
+      if (result.authorization_url) {
+        window.location.href = result.authorization_url;
+      } else {
+        setGmail((prev) => ({
+          ...prev,
+          connecting: false,
+          error: 'No authorization URL was returned by the server.',
+        }));
+      }
+    } catch (error: unknown) {
+      const detail =
+        (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        'Failed to initiate Gmail connection.';
+      setGmail((prev) => ({ ...prev, connecting: false, error: detail }));
+      toast.error(detail);
     }
   };
 
-  useEffect(() => {
-    fetchStorageStats();
-  }, [user]);
+  const handleConfirmDisconnectGmail = async () => {
+    if (gmail.disconnecting) return;
+    setGmail((prev) => ({ ...prev, disconnecting: true, error: null }));
+    try {
+      await api.gmailDisconnect();
+      setIsDisconnectDialogOpen(false);
+      setGmail({
+        statusLoading: false,
+        connected: false,
+        connecting: false,
+        disconnecting: false,
+        userEmail: null,
+        connectedAt: null,
+        scope: null,
+        error: null,
+      });
+      await refreshGmailStatus();
+      toast.success('Gmail account disconnected');
+    } catch (error: unknown) {
+      const detail =
+        (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        'Failed to disconnect Gmail account.';
+      setGmail((prev) => ({ ...prev, disconnecting: false, error: detail }));
+      toast.error(detail);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    // Backend doesn't have profile update endpoint yet
     toast.info('Profile update not yet implemented in backend');
     setIsLoading(false);
   };
 
   const handleSaveNotifications = async (e: React.FormEvent) => {
     e.preventDefault();
-    // Backend doesn't have notifications endpoint yet
     toast.info('Notification preferences not yet implemented in backend');
     setIsLoading(false);
   };
@@ -87,7 +259,6 @@ export default function SettingsPage() {
       toast.error('Password must be at least 8 characters');
       return;
     }
-    // Backend doesn't have password change endpoint yet
     toast.info('Password change not yet implemented in backend');
     setIsLoading(false);
   };
@@ -104,11 +275,12 @@ export default function SettingsPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="grid w-full grid-cols-4">
+        <TabsList className="grid w-full grid-cols-2 sm:grid-cols-5 h-auto">
           <TabsTrigger value="profile"><User className="mr-2 h-4 w-4" /> Profile</TabsTrigger>
           <TabsTrigger value="notifications"><Bell className="mr-2 h-4 w-4" /> Notifications</TabsTrigger>
           <TabsTrigger value="security"><Shield className="mr-2 h-4 w-4" /> Security</TabsTrigger>
           <TabsTrigger value="data"><Database className="mr-2 h-4 w-4" /> Data</TabsTrigger>
+          <TabsTrigger value="gmail"><Mail className="mr-2 h-4 w-4" /> Gmail</TabsTrigger>
         </TabsList>
 
         <TabsContent value="profile" className="space-y-6">
@@ -369,7 +541,7 @@ export default function SettingsPage() {
                   <span className="text-sm">Conversations</span>
                   <span className="text-sm font-medium">{storageStats.conversations} conversations</span>
                 </div>
-                <div className="flex items_center justify-between">
+                <div className="flex items-center justify-between">
                   <span className="text-sm">Approvals</span>
                   <span className="text-sm font-medium">{storageStats.approvals} requests</span>
                 </div>
@@ -377,18 +549,197 @@ export default function SettingsPage() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        <TabsContent value="gmail" className="space-y-6">
+          <Card className="max-w-2xl">
+            <CardHeader className="pb-4">
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border bg-muted/50">
+                    <Mail className="h-5 w-5 text-red-600 dark:text-red-400" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1">
+                    <CardTitle className="text-lg">Gmail Integration</CardTitle>
+                    <CardDescription>
+                      Connect your personal Google account so AI Chief of Staff can read inbox context and draft or send emails with your approval.
+                    </CardDescription>
+                  </div>
+                </div>
+                {gmail.statusLoading ? (
+                  <Badge variant="outline" className="shrink-0">
+                    <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                    Checking
+                  </Badge>
+                ) : gmail.connecting ? (
+                  <Badge variant="outline" className="shrink-0 border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300">
+                    <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                    Connecting
+                  </Badge>
+                ) : gmail.connected ? (
+                  <Badge variant="outline" className="shrink-0 border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    <CheckCircle2 className="mr-1.5 h-3 w-3" />
+                    Connected
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="shrink-0 text-muted-foreground">
+                    Disconnected
+                  </Badge>
+                )}
+              </div>
+            </CardHeader>
+
+            <CardContent className="space-y-5">
+              {gmail.statusLoading ? (
+                <div className="space-y-3 rounded-lg border p-4 animate-pulse">
+                  <div className="h-4 w-48 rounded bg-muted" />
+                  <div className="h-3 w-64 rounded bg-muted" />
+                  <div className="h-9 w-36 rounded bg-muted pt-2" />
+                </div>
+              ) : gmail.error ? (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 space-y-3" role="alert">
+                  <div className="flex items-start gap-3">
+                    <AlertCircle className="h-5 w-5 text-destructive shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold text-destructive">Gmail Connection Error</p>
+                      <p className="text-sm text-muted-foreground">{gmail.error}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleConnectGmail}
+                      disabled={gmail.connecting}
+                    >
+                      {gmail.connecting ? (
+                        <>
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          Connecting to Google...
+                        </>
+                      ) : (
+                        <>
+                          <RefreshCw className="mr-2 h-4 w-4" />
+                          Retry Connection
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              ) : gmail.connected ? (
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 rounded-lg border bg-muted/30 p-4">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold truncate">
+                          {gmail.userEmail || 'Connected Gmail Account'}
+                        </p>
+                        <p className="text-xs text-muted-foreground">Personal Google account</p>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setIsDisconnectDialogOpen(true)}
+                      disabled={gmail.disconnecting}
+                    >
+                      Disconnect
+                    </Button>
+                  </div>
+
+                  <div className="space-y-2 text-sm">
+                    <p className="font-medium">Enabled capabilities</p>
+                    <ul className="space-y-1.5 text-xs text-muted-foreground list-disc list-inside">
+                      <li>Read recent inbox messages and search emails for executive context</li>
+                      <li>Create email send proposals that require your explicit approval before delivery</li>
+                    </ul>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-lg border bg-muted/30 p-4 space-y-2">
+                    <p className="text-sm font-medium">What Gmail integration enables</p>
+                    <ul className="space-y-1 text-xs text-muted-foreground list-disc list-inside">
+                      <li>Summarize and search recent emails from your inbox</li>
+                      <li>Draft and send emails only after you review and approve them</li>
+                    </ul>
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleConnectGmail}
+                    disabled={gmail.connecting}
+                  >
+                    {gmail.connecting ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Connecting to Google...
+                      </>
+                    ) : (
+                      <>
+                        <Mail className="mr-2 h-4 w-4" />
+                        Connect Gmail
+                      </>
+                    )}
+                  </Button>
+                </div>
+              )}
+
+              <Separator />
+
+              <div className="flex items-start gap-2.5 text-xs text-muted-foreground">
+                <Lock className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <p>
+                  Permissions requested: <span className="font-medium text-foreground">gmail.readonly</span> and{' '}
+                  <span className="font-medium text-foreground">gmail.send</span>. OAuth tokens are encrypted at rest,
+                  never exposed to the browser, and can be revoked at any time.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
       </Tabs>
+
+      <Dialog open={isDisconnectDialogOpen} onOpenChange={setIsDisconnectDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Disconnect Gmail account?</DialogTitle>
+            <DialogDescription>
+              This will revoke your Gmail OAuth access and remove stored credentials
+              {gmail.userEmail ? ` for ${gmail.userEmail}` : ''}. You can reconnect at any time.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsDisconnectDialogOpen(false)}
+              disabled={gmail.disconnecting}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleConfirmDisconnectGmail}
+              disabled={gmail.disconnecting}
+            >
+              {gmail.disconnecting ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Disconnecting...
+                </>
+              ) : (
+                'Disconnect Gmail'
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
-
-  // Helper functions for state updates
-  function setProfileData(data: typeof profileData) {
-    Object.assign(profileData, data);
-  }
-  function setNotificationsData(data: typeof notificationsData) {
-    Object.assign(notificationsData, data);
-  }
-  function setSecurityData(data: typeof securityData) {
-    Object.assign(securityData, data);
-  }
 }

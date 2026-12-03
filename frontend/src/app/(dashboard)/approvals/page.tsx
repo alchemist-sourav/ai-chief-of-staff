@@ -25,6 +25,7 @@ export default function ApprovalsPage() {
   const [comment, setComment] = useState('');
   const [action, setAction] = useState<'approve' | 'reject' | null>(null);
   const [isActionLoading, setIsActionLoading] = useState(false);
+  const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
 
   const fetchApprovals = useCallback(async () => {
     try {
@@ -77,10 +78,10 @@ export default function ApprovalsPage() {
       }
       toast.error(message);
     } finally {
-      setIsActionLoading(false);
-      setAction(null);
+        setIsActionLoading(false);
+        setAction(null);
     }
-  };
+  }
 
   return (
     <div className="space-y-6">
@@ -198,13 +199,22 @@ export default function ApprovalsPage() {
               <Separator />
               <div className="space-y-2">
                 <p className="text-xs font-medium text-muted-foreground">Summary</p>
-                <p className="text-sm">{selectedApproval.summary}</p>
+                <p className="text-sm line-clamp-4">{selectedApproval.summary}</p>
               </div>
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-muted-foreground">Proposed Payload</p>
-                <div className="bg-muted p-3 rounded-md font-mono text-xs overflow-x-auto max-h-48">
-                  <pre>{JSON.stringify(selectedApproval.proposed_payload, null, 2)}</pre>
-                </div>
+              {/* Technical Details: Original JSON payload */}
+              <div className="mt-3">
+                <Button
+                  variant="link"
+                  size="sm"
+                  onClick={() => setShowTechnicalDetails(!showTechnicalDetails)}
+                  className="text-xs text-muted-foreground underline cursor-pointer">
+                  {showTechnicalDetails ? "Hide technical details" : "Show technical details"}
+                </Button>
+                {showTechnicalDetails && (
+                  <div className="mt-2 bg-muted p-3 rounded-md font-mono text-xs overflow-x-auto max-h-80">
+                    <pre>{JSON.stringify(selectedApproval.proposed_payload, null, 2)}</pre>
+                  </div>
+                )}
               </div>
               {selectedApproval.user_comment && (
                 <div className="space-y-2 bg-amber-50 dark:bg-amber-900/20 p-3 rounded-md border border-amber-200 dark:border-amber-800">

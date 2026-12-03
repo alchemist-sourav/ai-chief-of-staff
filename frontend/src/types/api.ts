@@ -197,3 +197,121 @@ export interface PaginatedResponse<T> {
   page?: number;
   page_size?: number;
 }
+
+// ============================================================================
+// n8n Automation Types
+// ============================================================================
+
+export interface N8NWorkflowInfo {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface N8NStatusResponse {
+  enabled: boolean;
+  configured: boolean;
+  base_url_configured: boolean;
+  auth_configured: boolean;
+  workflow_count: number;
+  enabled_workflow_count: number;
+  workflows: N8NWorkflowInfo[];
+}
+
+export interface TriggerN8NWorkflowRequest {
+  input?: Record<string, unknown>;
+  reason?: string;
+}
+
+export interface TriggerN8NWorkflowResponse {
+  request_id: string;
+  action_type: string;
+  summary: string;
+  status: string;
+  workflow_id: string;
+  workflow_name: string;
+  created_at: string;
+}
+
+export interface AutomationHistoryItem {
+  request_id: string;
+  workflow_id: string;
+  workflow_name: string;
+  status: string;
+  execution_status?: string;
+  created_at: string;
+  executed_at?: string;
+  summary: string;
+  result_data?: Record<string, unknown>;
+  error_message?: string;
+}
+
+export interface AutomationHistoryResponse {
+  items: AutomationHistoryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export type AutomationExecutionStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'EXECUTING'
+  | 'EXECUTED'
+  | 'REJECTED'
+  | 'FAILED'
+  | 'ACCEPTED'
+  | 'COMPLETED'
+  | 'UNKNOWN';
+
+// ============================================================================
+// Gmail OAuth Types
+// ============================================================================
+
+export interface GmailConnectResponse {
+  authorization_url: string;
+  expires_in: number;
+}
+
+export interface GmailStatusResponse {
+  connected: boolean;
+  user_email: string | null;
+  scope: string | null;
+  connected_at: string | null;
+  user_id: string;
+}
+
+export interface GmailDisconnectResponse {
+  connected: false;
+  scope: string | null;
+  connected_at: string | null;
+  user_id: string;
+  user_email: string | null;
+}
+
+export interface GmailSendRequestResponse {
+  request_id: string;
+  action_type: string;
+  summary: string;
+  status: string;
+  created_at: string;
+}
+
+// ============================================================================
+// n8n Workflow Proposal Types
+// ============================================================================
+
+export interface GenerateProposalRequest {
+  workflow_id: string;
+  natural_instruction: string;
+  reason?: string;
+}
+
+export interface GenerateProposalResponse {
+  workflow_id: string;
+  workflow_name: string;
+  natural_instruction: string;
+  structured_payload: Record<string, unknown>;
+  human_readable_summary: string;
+  payload_hash: string;
+}

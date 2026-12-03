@@ -28,6 +28,7 @@ export function Header() {
     if (pathname === '/tasks') return 'Tasks';
     if (pathname === '/memory') return 'Memory';
     if (pathname === '/approvals') return 'Approvals';
+    if (pathname === '/automations') return 'Automations';
     if (pathname === '/settings') return 'Settings';
     return 'Dashboard';
   };
@@ -60,7 +61,6 @@ export function Header() {
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" className="relative h-9 w-9 rounded-full">
                 <Avatar className="h-9 w-9">
-                  <AvatarImage src={user?.full_name ? `https://ui-avatars.com/api/?name=${encodeURIComponent(user.full_name)}&background=random` : undefined} alt={user?.full_name || 'User'} />
                   <AvatarFallback>
                     {user?.full_name?.[0]?.toUpperCase() || user?.email?.[0]?.toUpperCase() || 'U'}
                   </AvatarFallback>

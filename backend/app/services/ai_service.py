@@ -25,19 +25,22 @@ class GroqAIService:
 
     def __init__(self, settings: Optional[Settings] = None):
         self.settings = settings or get_settings()
+        self._client: Optional[Groq] = None
 
     def _get_client(self) -> Groq:
-        """Instantiate Groq client with validation."""
+        """Instantiate or reuse cached Groq client with validation."""
         api_key = self.settings.GROQ_API_KEY.strip() if self.settings.GROQ_API_KEY else ""
         if not api_key:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Groq API key is not configured. Please set GROQ_API_KEY.",
             )
-        return Groq(
-            api_key=api_key,
-            timeout=self.settings.GROQ_TIMEOUT_SECONDS,
-        )
+        if self._client is None:
+            self._client = Groq(
+                api_key=api_key,
+                timeout=self.settings.GROQ_TIMEOUT_SECONDS,
+            )
+        return self._client
 
     def _handle_groq_exception(self, e: Exception) -> HTTPException:
         """Translate Groq SDK exceptions to clean FastAPI HTTPExceptions."""

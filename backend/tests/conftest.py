@@ -95,6 +95,23 @@ async def test_user(db_session: AsyncSession) -> User:
 
 
 @pytest_asyncio.fixture
+async def another_user(db_session: AsyncSession) -> User:
+    """Create another test user for isolation tests."""
+    user = User(
+        id="another-user-uuid-67890",
+        email="another_executive@homingo.ai",
+        full_name="Another Chief",
+        hashed_password=hash_password(TEST_USER_PASSWORD),
+        is_active=True,
+        preferences={"timezone": "America/New_York"},
+    )
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+    return user
+
+
+@pytest_asyncio.fixture
 async def client(db_session: AsyncSession, test_user: User) -> AsyncGenerator[AsyncClient, None]:
     """Provide an AsyncClient authenticated by default with test_user Bearer JWT."""
     token = create_access_token(user_id=test_user.id, email=test_user.email)

@@ -1,5 +1,17 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
-import type { TokenResponse, UserMeResponse } from '@/types/api';
+import type {
+  TokenResponse,
+  UserMeResponse,
+  GmailConnectResponse,
+  GmailStatusResponse,
+  N8NStatusResponse,
+  N8NWorkflowInfo,
+  TriggerN8NWorkflowResponse,
+  AutomationHistoryItem,
+  AutomationHistoryResponse,
+  GenerateProposalRequest,
+  GenerateProposalResponse,
+} from '@/types/api';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
 
@@ -183,6 +195,94 @@ class ApiClient {
 
   async healthCheck() {
     const response = await this.client.get('/health');
+    return response.data;
+  }
+
+  // ============================================================================
+  // n8n Automation API Methods
+  // ============================================================================
+
+  async getAutomationsStatus() {
+    const response = await this.client.get<N8NStatusResponse>('/automations/status');
+    return response.data;
+  }
+
+  async getAutomationWorkflows() {
+    const response = await this.client.get<N8NWorkflowInfo[]>('/automations/workflows');
+    return response.data;
+  }
+
+  async requestWorkflowTrigger(
+    workflowId: string,
+    data?: { input?: Record<string, unknown>; reason?: string }
+  ) {
+    const response = await this.client.post<TriggerN8NWorkflowResponse>(
+      `/automations/workflows/${workflowId}/request`,
+      data
+    );
+    return response.data;
+  }
+
+  async getAutomationHistory(
+    params?: { page?: number; page_size?: number; status?: string }
+  ) {
+    const response = await this.client.get<AutomationHistoryResponse>('/automations/history', { params });
+    return response.data;
+  }
+
+  async getAutomationHistoryItem(requestId: string) {
+    const response = await this.client.get<AutomationHistoryItem>(`/automations/history/${requestId}`);
+    return response.data;
+  }
+
+  async generateWorkflowProposal(
+    data: GenerateProposalRequest
+  ): Promise<GenerateProposalResponse> {
+    const response = await this.client.post<GenerateProposalResponse>(
+      '/automations/generate-proposal',
+      data
+    );
+    return response.data;
+  }
+
+  // ============================================================================
+  // Gmail OAuth API Methods
+  // ============================================================================
+
+  async gmailConnect(): Promise<GmailConnectResponse> {
+    const response = await this.client.get<GmailConnectResponse>('/auth/gmail/connect');
+    return response.data;
+  }
+
+  async gmailStatus(): Promise<GmailStatusResponse> {
+    const response = await this.client.get<GmailStatusResponse>('/auth/gmail/status');
+    return response.data;
+  }
+
+  async gmailDisconnect() {
+    const response = await this.client.post('/auth/gmail/disconnect');
+    return response.data;
+  }
+
+  async gmailCallback({ code, state }: { code: string; state: string }) {
+    const response = await this.client.get('/auth/gmail/callback', {
+      params: { code, state },
+    });
+    return response.data;
+  }
+
+  async gmailSendRequest(
+    recipient: string,
+    subject: string,
+    body: string,
+    body_html?: string | null
+  ) {
+    const response = await this.client.post('/auth/gmail/send-request', {
+      recipient,
+      subject,
+      body,
+      body_html,
+    });
     return response.data;
   }
 }

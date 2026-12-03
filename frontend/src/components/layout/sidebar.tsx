@@ -10,6 +10,7 @@ import {
   Database,
   FileCheck,
   Settings,
+  Rocket,
 } from 'lucide-react';
 
 const navigation = [
@@ -18,6 +19,7 @@ const navigation = [
   { name: 'Tasks', href: '/tasks', icon: CheckSquare },
   { name: 'Memory', href: '/memory', icon: Database },
   { name: 'Approvals', href: '/approvals', icon: FileCheck },
+  { name: 'Automations', href: '/automations', icon: Rocket },
   { name: 'Settings', href: '/settings', icon: Settings },
 ];
 

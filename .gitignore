@@ -84,3 +84,25 @@ coverage/
 
 # Local-only maintenance utility
 /backend/scripts/reset_password.py
+
+
+.env
+.env.*
+!.env.example
+
+node_modules/
+.next/
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+coverage/
+*.pyc
+
+# Secrets and local databases
+*.pem
+*.key
+*.sqlite
+*.db

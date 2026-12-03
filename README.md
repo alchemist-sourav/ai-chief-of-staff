@@ -46,6 +46,123 @@ The project combines conversational AI, an autonomous agent with a modular tool 
 
 Gmail functionality requires valid Google OAuth configuration. Live account authorization and email delivery should be tested in the target environment before relying on them.
 
+## n8n Workflow Automation Integration
+
+AI Chief of Staff can trigger n8n workflows through a human-in-the-loop approval system. When a workflow is triggered, an approval request is created; a human must approve it before the webhook is sent to the n8n instance. This ensures no autonomous external actions occur without explicit consent.
+
+### Natural Language Workflow Interaction
+
+Users can now trigger workflows using natural language instead of raw JSON. The system:
+
+1. **Natural language input** — Users describe what they want in plain English (e.g., "Prepare my daily productivity summary with completed tasks and upcoming deadlines, send it to my connected Gmail").
+2. **AI-powered payload generation** — The backend interprets the instruction and generates a structured payload matching the workflow's schema.
+3. **Human-readable proposal** — The approval page shows a human-readable summary of what the workflow will do, with an expandable "Show technical details" section for the raw JSON payload.
+4. **Approval & execution** — After user approval, the workflow executes via n8n webhook.
+
+This feature makes workflow automation accessible to non-technical users while preserving the structured, auditable approval system.
+
+### Installation
+
+1. Install n8n (official [n8n.io](https://n8n.io)):
+   ```bash
+   npm install -g n8n
+   # or using Docker:
+   docker run -p 5678:5678 -e N8N_BASIC_AUTH_ACTIVE=true \
+     -e N8N_BASIC_AUTH_USER=admin -e N8N_BASIC_AUTH_PASSWORD=secret \
+     n8n/n8n
+   ```
+2. Ensure n8n is running and accessible at `https://n8n.yourdomain.com` or `http://localhost:5678`.
+3. Create at least one workflow with a **Webhook** trigger node. Note the webhook path and keep the workflow **enabled**.
+
+### Configuration
+
+Set the following environment variables in `backend/.env` (`backend/.env.example`):
+
+| Variable | Required? | Description |
+|---|---|---|
+| `N8N_ENABLED` | Yes | Set to `true` to enable n8n workflow triggering. |
+| `N8N_BASE_URL` | Yes | Base URL of your n8n instance, **must use `https://`** in production (localhost `http://` is exempt). |
+| `N8N_WEBHOOK_AUTH_HEADER` | No | Header name for webhook auth (default: `Authorization`). |
+| `N8N_WEBHOOK_AUTH_VALUE` | Yes (if auth enabled) | Header value, e.g. `Bearer <token>` or `X-n8n-Api-Key <key>`. |
+| `N8N_REQUEST_TIMEOUT_SECONDS` | No | Timeout for webhook requests (default: `30`). |
+| `N8N_MAX_RESPONSE_BYTES` | No | Max response body size in bytes (default: `1048576` = 1 MiB). |
+| `N8N_WORKFLOWS_JSON` | Yes (if enabled) | JSON map of allowed workflows (see below). |
+
+### Workflow allowlist (`N8N_WORKFLOWS_JSON`)
+
+A JSON object mapping workflow identifiers to configuration. Only workflows listed here can be triggered. Example:
+
+```json
+{
+  "daily_task_summary": {
+    "name": "Daily Task Summary",
+    "description": "Generates a summary of outstanding tasks",
+    "webhook_path": "daily-task-summary",
+    "enabled": true
+  }
+}
+```
+
+- Keys are the **workflow IDs** used by the agent.
+- `webhook_path` must be alphanumeric with underscores/hyphens only — **no scheme or host**.
+- `enabled: false` excludes the workflow from the allowlist.
+- The webhook URL is: `BASE_URL/webhook_path?workflow_id=ID&request_id=ID&user_id=USER&reason=REASON`.
+
+### Production HTTPS requirement
+
+In `ENVIRONMENT=production`, `N8N_BASE_URL` must use `https://`. Localhost with `http://` is exempt.
+
+### Approval Lifecycle
+
+1. **Proposal creation** — A `PENDING` approval request is created with a canonical payload hash.
+2. **User review** — The user sees the pending approval on the `/approvals` page or via API.
+3. **Approval** — User approves (`POST /api/v1/approvals/{id}/approve`) or rejects (`/reject`).
+4. **Execution** — Backend transitions `PENDING → APPROVED → EXECUTING → EXECUTED` / `FAILED`. The `N8NService.trigger_workflow` method sends the webhook to n8n. Result status mapping follows the same rules as the Gmail approval flow (HTTP 2xx → `COMPLETED`/`ACCEPTED`, 4xx → `FAILED`, 5xx → `FAILED`, timeout → `UNKNOWN`, connection error → `FAILED`, hash mismatch → `PayloadTamperedError` → `FAILED`).
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET /api/v1/automations/status` | Returns n8n status: enabled, workflow list, configured flags. |
+| `GET /api/v1/automations/workflows` | Lists enabled workflows from the allowlist. |
+| `POST /api/v1/automations/workflows/{workflow_id}/request` | Creates a PENDING approval request to trigger a workflow. |
+| `GET /api/v1/automations/history` | Pagininated history of approval executions, user-isolated. |
+
+### Example flow
+
+```powershell
+# 1. Create approval request
+POST /api/v1/automations/workflows/daily_task_summary/request
+{
+  "input": { "task_id": "task-123" },
+  "reason": "Summarize today's tasks"
+}
+# Response: { workflow_id, workflow_name, status: "PENDING", approval_id }
+
+# 2. User approves (via UI or API)
+POST /api/v1/approvals/{approval_id}/approve
+
+# 3. Backend executes the webhook; status transitions to EXECUTED/FAILED/UNKNOWN
+```
+
+### Frontend
+
+The frontend provides a status card, workflow catalogue, **natural language trigger dialog**, and execution history table (see `frontend/src/app/(dashboard)/automations/`). The trigger dialog accepts natural language instructions and displays AI-generated proposals with human-readable summaries and optional structured JSON view. The approvals page includes a "Show technical details" toggle to view the original JSON payload. All API calls go through `frontend/src/lib/api.ts`.
+
+### Development testing
+
+```bash
+cd backend
+python -m pytest tests/test_n8n_service.py -v  # 47 tests, all pass
+```
+
+```bash
+cd frontend
+npm run typecheck  # TypeScript validation passes
+npm run lint       # ESLint passes
+npm run build      # Production build succeeds
+```
+
 **Security**
 - JWT-based authentication (HS256 via PyJWT, Bearer token).
 - Password hashing via bcrypt (passlib), with transparent legacy-hash upgrade on login.
@@ -64,16 +181,13 @@ Gmail functionality requires valid Google OAuth configuration. Live account auth
 | Frontend settings page | Profile / Notifications / Change Password tabs are UI stubs | Backend endpoints not yet implemented |
 | Memory "delete" | Frontend deactivates by re-creating with `is_active=false` | No dedicated backend delete endpoint |
 
-### Planned (not implemented)
+### Implemented (this release)
 
-- Google Calendar integration
-- Workflow automation / scheduling triggers
-- Email-based task extraction
-- Backend-backed user preferences and notification settings
-- Vector-search (RAG) memory retrieval (current retrieval is application-level)
-- Distributed (e.g. Redis) rate-limit storage (currently in-memory)
-- Production deployment guide and tighter CORS / image configuration
-- Frontend Gmail connect / email UI pages
+- **Natural language workflow interaction** — Users describe workflows in plain English; AI generates structured payloads; human-readable approval summaries with optional JSON view
+- **n8n workflow automation integration** — Full backend API, frontend UI, approval lifecycle, security measures (allowlist, payload-hash, user isolation)
+- **Approval page enhancements** — "Show technical details" toggle for raw JSON payload
+
+### Planned (not implemented)
 
 ---
 
@@ -472,8 +586,9 @@ Seven spec files cover auth, chat, tasks, memory, approvals, responsive layout, 
 - [x] Gmail OAuth integration foundation
 - [x] Gmail service and approval-controlled email actions
 - [ ] Verify live Gmail workflows end to end (manually verified; not yet automated)
+- [x] **n8n workflow automation integration** (backend API, frontend UI, natural language interaction)
+- [x] Natural language workflow interaction (AI-powered payload generation from plain English)
 - [ ] Google Calendar integration
-- [ ] Workflow automation and scheduling
 - [ ] Notifications and user preferences
 - [ ] Distributed rate limiting and production deployment improvements
 - [ ] Vector-search (RAG) memory retrieval

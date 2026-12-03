@@ -38,7 +38,7 @@ class TestGmailOAuthCallback:
     """Tests for Gmail OAuth callback endpoint."""
 
     async def test_gmail_callback_invalid_verifier(self, test_user, client):
-        """OAuth callback with invalid verifier token returns 400."""
+        """OAuth callback with invalid state redirects safely to frontend error state."""
         response = await client.get(
             "/api/v1/auth/gmail/callback",
             params={
@@ -46,9 +46,13 @@ class TestGmailOAuthCallback:
                 "state": "some_state",
                 "verifier_token": "invalid_token",
             },
+            follow_redirects=False,
         )
-        # Should return 400 (invalid verifier) or appropriate error, not 404
-        assert response.status_code in (400, 422)
+        assert response.status_code == 302
+        location = response.headers["location"]
+        assert "tab=gmail" in location
+        assert "gmail=error" in location
+        assert "reason=invalid_state" in location
 
     async def test_gmail_callback_missing_params(self, test_user, client):
         """OAuth callback with missing required parameters."""
@@ -157,6 +161,203 @@ class TestUserIsolation:
             headers={"Authorization": f"Bearer {other_token}"},
         )
         assert response_b.status_code == 200
+
+
+class TestGmailOAuthFullLifecycle:
+    """Comprehensive tests for Gmail OAuth callback, persistence, refresh preservation, and errors."""
+
+    async def test_gmail_callback_valid_flow_persists_credentials_and_redirects(
+        self, test_user, client, db_session, monkeypatch
+    ):
+        """Valid OAuth callback exchanges code, fetches verified email, encrypts tokens, consumes state, and redirects."""
+        import urllib.parse
+        from datetime import datetime, timezone
+        from unittest.mock import AsyncMock
+        from app.models.oauth_state import OAuthState
+        from app.services.encryption_service import decrypt_token
+
+        # 1. Initiate connect
+        connect_res = await client.get("/api/v1/auth/gmail/connect")
+        assert connect_res.status_code == 200
+        auth_url = connect_res.json()["authorization_url"]
+        state = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)["state"][0]
+
+        # 2. Mock Google token exchange and Gmail profile lookup
+        mock_token_resp = MagicMock()
+        mock_token_resp.status_code = 200
+        mock_token_resp.json.return_value = {
+            "access_token": "ya29.test_access_token",
+            "refresh_token": "1//test_refresh_token",
+            "scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+        }
+
+        mock_profile_resp = MagicMock()
+        mock_profile_resp.status_code = 200
+        mock_profile_resp.json.return_value = {"emailAddress": "verified.exec@gmail.com"}
+
+        mock_http = AsyncMock()
+        mock_http.post.return_value = mock_token_resp
+        mock_http.get.return_value = mock_profile_resp
+        mock_http.__aenter__.return_value = mock_http
+        mock_http.__aexit__.return_value = False
+
+        monkeypatch.setattr("app.api.v1.auth.httpx.AsyncClient", lambda *a, **kw: mock_http)
+
+        # 3. Execute callback
+        cb_res = await client.get(
+            "/api/v1/auth/gmail/callback",
+            params={"code": "valid_auth_code", "state": state},
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 302
+        location = cb_res.headers["location"]
+        assert "/settings?tab=gmail&gmail=connected" in location
+        assert "ya29" not in location
+        assert "valid_auth_code" not in location
+
+        # 4. Verify DB persistence and single-use state deletion
+        await db_session.refresh(test_user)
+        assert decrypt_token(test_user.gmail_access_token) == "ya29.test_access_token"
+        assert decrypt_token(test_user.gmail_refresh_token) == "1//test_refresh_token"
+        assert test_user.gmail_user_email == "verified.exec@gmail.com"
+        assert test_user.gmail_connected_at is not None
+
+        consumed = (
+            await db_session.execute(select(OAuthState).where(OAuthState.state == state))
+        ).scalar_one_or_none()
+        assert consumed is None
+
+        # 5. Verify status endpoint exposes verified email (and no tokens)
+        status_res = await client.get("/api/v1/auth/gmail/status")
+        assert status_res.status_code == 200
+        status_data = status_res.json()
+        assert status_data["connected"] is True
+        assert status_data["user_email"] == "verified.exec@gmail.com"
+        assert "access_token" not in status_data
+        assert "refresh_token" not in status_data
+
+    async def test_gmail_callback_preserves_existing_refresh_token(
+        self, test_user, client, db_session, monkeypatch
+    ):
+        """When Google omits refresh_token on reconnect, existing encrypted refresh token is preserved."""
+        import urllib.parse
+        from unittest.mock import AsyncMock
+        from app.services.encryption_service import encrypt_token, decrypt_token
+
+        test_user.gmail_refresh_token = encrypt_token("1//existing_refresh_token")
+        await db_session.commit()
+
+        connect_res = await client.get("/api/v1/auth/gmail/connect")
+        state = urllib.parse.parse_qs(
+            urllib.parse.urlparse(connect_res.json()["authorization_url"]).query
+        )["state"][0]
+
+        mock_token_resp = MagicMock()
+        mock_token_resp.status_code = 200
+        mock_token_resp.json.return_value = {
+            "access_token": "ya29.new_access_token",
+        }
+        mock_profile_resp = MagicMock()
+        mock_profile_resp.status_code = 200
+        mock_profile_resp.json.return_value = {"emailAddress": "verified.exec@gmail.com"}
+
+        mock_http = AsyncMock()
+        mock_http.post.return_value = mock_token_resp
+        mock_http.get.return_value = mock_profile_resp
+        mock_http.__aenter__.return_value = mock_http
+        mock_http.__aexit__.return_value = False
+
+        monkeypatch.setattr("app.api.v1.auth.httpx.AsyncClient", lambda *a, **kw: mock_http)
+
+        cb_res = await client.get(
+            "/api/v1/auth/gmail/callback",
+            params={"code": "reauth_code", "state": state},
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 302
+        assert "gmail=connected" in cb_res.headers["location"]
+
+        await db_session.refresh(test_user)
+        assert decrypt_token(test_user.gmail_access_token) == "ya29.new_access_token"
+        assert decrypt_token(test_user.gmail_refresh_token) == "1//existing_refresh_token"
+
+    async def test_gmail_callback_expired_state_redirects_with_error(
+        self, test_user, client, db_session
+    ):
+        """Expired OAuth state is cleaned up and redirects with state_expired."""
+        from datetime import datetime, timezone, timedelta
+        from app.models.oauth_state import OAuthState
+
+        expired = OAuthState(
+            state="expired-state-123",
+            user_id=test_user.id,
+            code_verifier="verifier-xyz",
+            expires_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+        )
+        db_session.add(expired)
+        await db_session.commit()
+
+        cb_res = await client.get(
+            "/api/v1/auth/gmail/callback",
+            params={"code": "some_code", "state": "expired-state-123"},
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 302
+        assert "gmail=error" in cb_res.headers["location"]
+        assert "reason=state_expired" in cb_res.headers["location"]
+
+        row = (
+            await db_session.execute(
+                select(OAuthState).where(OAuthState.state == "expired-state-123")
+            )
+        ).scalar_one_or_none()
+        assert row is None
+
+    async def test_gmail_callback_cancelled_authorization(self, client):
+        """User cancelling Google consent redirects safely with access_denied."""
+        cb_res = await client.get(
+            "/api/v1/auth/gmail/callback",
+            params={"error": "access_denied", "state": "any-state"},
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 302
+        assert "gmail=error" in cb_res.headers["location"]
+        assert "reason=access_denied" in cb_res.headers["location"]
+
+    async def test_gmail_callback_token_exchange_failure(
+        self, test_user, client, db_session, monkeypatch
+    ):
+        """Failed Google token exchange redirects with error and does not persist tokens."""
+        import urllib.parse
+        from unittest.mock import AsyncMock
+
+        connect_res = await client.get("/api/v1/auth/gmail/connect")
+        state = urllib.parse.parse_qs(
+            urllib.parse.urlparse(connect_res.json()["authorization_url"]).query
+        )["state"][0]
+
+        mock_token_resp = MagicMock()
+        mock_token_resp.status_code = 400
+        mock_token_resp.json.return_value = {"error": "invalid_grant"}
+
+        mock_http = AsyncMock()
+        mock_http.post.return_value = mock_token_resp
+        mock_http.__aenter__.return_value = mock_http
+        mock_http.__aexit__.return_value = False
+
+        monkeypatch.setattr("app.api.v1.auth.httpx.AsyncClient", lambda *a, **kw: mock_http)
+
+        cb_res = await client.get(
+            "/api/v1/auth/gmail/callback",
+            params={"code": "bad_code", "state": state},
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 302
+        assert "gmail=error" in cb_res.headers["location"]
+        assert "reason=invalid_grant" in cb_res.headers["location"]
+
+        await db_session.refresh(test_user)
+        assert test_user.gmail_access_token is None
 
 
 # Integration-level test for token encryption (requires GOOGLE_TOKEN_ENCRYPTION_KEY)

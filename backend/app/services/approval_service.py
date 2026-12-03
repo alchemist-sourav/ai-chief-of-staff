@@ -1,7 +1,9 @@
+from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Set
-from sqlalchemy import select, and_
+from sqlalchemy import select, func, and_
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonical_payload_hash
@@ -9,6 +11,7 @@ from app.models.task import Task
 from app.schemas.approval import ApprovalExecutionResult
 from app.services.task_service import TaskService
 from app.services.gmail_service import GmailService
+from app.services.n8n_service import N8NService
 
 logger = logging.getLogger("ai_chief_of_staff.approval_service")
 
@@ -19,6 +22,7 @@ ALLOWED_ACTION_TYPES: Set[str] = {
     "SEND_EMAIL",
     "SCHEDULE_EVENT",
     "EXTERNAL_API_CALL",
+    "TRIGGER_N8N_WORKFLOW",
 }
 
 
@@ -224,6 +228,8 @@ class ApprovalService:
                 result = await ApprovalService._handle_delete_task(session, user_id, approval)
             elif approval.action_type == "SEND_EMAIL":
                 result = await ApprovalService._handle_send_email(session, user_id, approval)
+            elif approval.action_type == "TRIGGER_N8N_WORKFLOW":
+                result = await ApprovalService._handle_trigger_n8n_workflow(session, user_id, approval)
             elif approval.action_type in ["PROPOSE_EXTERNAL_ACTION", "SCHEDULE_EVENT", "EXTERNAL_API_CALL"]:
                 result = await ApprovalService._handle_external_action(session, user_id, approval)
             else:
@@ -364,6 +370,68 @@ class ApprovalService:
             raise
 
     @staticmethod
+    async def _handle_trigger_n8n_workflow(
+        session: AsyncSession,
+        user_id: str,
+        approval: ApprovalRequest,
+    ) -> Dict[str, Any]:
+        """Guarded handler for TRIGGER_N8N_WORKFLOW.
+
+        Invokes the n8n service to trigger the configured workflow webhook.
+        Validates the workflow identifier against the current allowlist,
+        validates the proposed payload, and records the normalized execution
+        response. Distinguishes webhook acceptance from confirmed completion.
+        """
+        proposed_payload = approval.proposed_payload or {}
+        workflow_id = proposed_payload.get("workflow_id")
+        input_data = proposed_payload.get("input")
+        reason = proposed_payload.get("reason")
+
+        if not workflow_id:
+            raise ValueError("n8n workflow payload missing required 'workflow_id'.")
+
+        if not isinstance(input_data, dict):
+            input_data = {}
+
+        n8n_service = N8NService()
+
+        try:
+            execution_result = await n8n_service.trigger_workflow(
+                workflow_id=workflow_id,
+                input_data=input_data,
+                request_id=approval.id,
+                user_id=user_id,
+                reason=reason,
+            )
+        except Exception as e:
+            # Configuration errors or unexpected failures are recorded as FAILED.
+            logger.error(f"n8n workflow execution failed for approval {approval.id}: {e}")
+            raise ValueError(str(e))
+
+        # Normalize the n8n execution result into the approval record.
+        result_data = {
+            "workflow_id": execution_result.workflow_id,
+            "status": execution_result.status,
+            "message": execution_result.message,
+            "http_status": execution_result.http_status,
+            "request_id": execution_result.request_id,
+        }
+
+        # Include non-sensitive data from the n8n response.
+        if execution_result.data:
+            result_data["n8n_response"] = execution_result.data
+
+        if execution_result.error_message:
+            result_data["error_message"] = execution_result.error_message
+
+        logger.info(
+            f"n8n workflow '{workflow_id}' triggered for approval {approval.id}: "
+            f"status={execution_result.status}"
+        )
+
+        return result_data
+
+    @staticmethod
     async def _handle_external_action(
         session: AsyncSession,
         user_id: str,
@@ -381,3 +449,58 @@ class ApprovalService:
             "message": "Action proposal approved and authorized. Live external integration is deferred to Milestone 3.",
             "authorized_at": datetime.now(timezone.utc).isoformat(),
         }
+
+    @staticmethod
+    async def get_history(
+        session: AsyncSession,
+        user_id: str,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[List[AutomationHistoryItem], int]:
+        """Get paginated execution history for a specific user.
+
+        Returns a tuple of (items, total) where items is a list of
+        AutomationHistoryItem and total is the total count of records.
+        """
+        from app.models.approval import ApprovalRequest
+        from app.schemas.automation import AutomationHistoryItem
+
+        # Query approval requests for this user, ordered by created_at desc
+        count_query = select(func.count()).select_from(ApprovalRequest).where(
+            ApprovalRequest.user_id == user_id
+        )
+        total = await session.scalar(count_query)
+
+        # Paginated query
+        offset = (page - 1) * page_size
+        items_query = (
+            select(ApprovalRequest)
+            .where(ApprovalRequest.user_id == user_id)
+            .order_by(ApprovalRequest.created_at.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
+        result = await session.execute(items_query)
+        items = result.scalars().all()
+
+        # Convert to AutomationHistoryItem schema
+        history_items = []
+        for approval in items:
+            history_items.append(
+                AutomationHistoryItem(
+                    request_id=approval.id,
+                    workflow_id=approval.proposed_payload.get("workflow_id", "") if approval.proposed_payload else "",
+                    workflow_name=approval.proposed_payload.get("workflow_name", "") if approval.proposed_payload else "",
+                    status=approval.status,
+                    execution_status=approval.execution_result.get("status") if approval.execution_result else None,
+                    created_at=str(approval.created_at) if approval.created_at else "",
+                    executed_at=(
+                        str(approval.execution_result.get("executed_at")) if approval and approval.execution_result and approval.execution_result.get("executed_at") else None
+                    ),
+                    summary=approval.summary,
+                    result_data=approval.execution_result.get("data") if approval and approval.execution_result and approval.execution_result.get("data") else None,
+                    error_message=approval.error_message,
+                )
+            )
+
+        return history_items, total

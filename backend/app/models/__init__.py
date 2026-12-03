@@ -5,6 +5,7 @@ from app.models.message import Message
 from app.models.task import Task
 from app.models.memory import UserMemory
 from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonical_payload_hash
+from app.models.oauth_state import OAuthState
 
 __all__ = [
     "Base",
@@ -18,4 +19,5 @@ __all__ = [
     "ApprovalRequest",
     "ApprovalStatus",
     "compute_canonical_payload_hash",
+    "OAuthState",
 ]

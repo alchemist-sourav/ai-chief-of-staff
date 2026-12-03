@@ -175,8 +175,14 @@ class GmailService:
                 if new_access:
                     token_updates["gmail_access_token"] = encrypt_token(new_access)
 
+                # Preserve existing refresh token if Google does not return a new one.
+                # This prevents erasing a valid refresh token when the token response
+                # omits it (e.g., Google's token endpoint may omit refresh_token on some
+                # rotations while still providing a valid new access token).
                 if new_refresh:
                     token_updates["gmail_refresh_token"] = encrypt_token(new_refresh)
+                elif refresh_token:
+                    token_updates["gmail_refresh_token"] = encrypt_token(refresh_token)
 
                 if token_updates:
                     async with self._db_session() as db_session:

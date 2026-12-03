@@ -1,8 +1,10 @@
+import json
 import os
+import re
 from functools import lru_cache
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 from pathlib import Path
-from pydantic import model_validator
+from pydantic import model_validator, Field, BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # ---------------------------------------------------------------------------
@@ -26,6 +28,29 @@ DISALLOWED_SECRETS = {
     "admin",
     "12345678",
 }
+
+
+class N8NWorkflowConfig(BaseModel):
+    """Server-controlled n8n workflow allowlist entry.
+
+    Workflow identifiers are the dict keys in N8N_WORKFLOWS and are unique
+    by construction. Webhook paths are resolved server-side and never
+    accepted from the AI model or frontend.
+    """
+
+    name: str = Field(..., min_length=1, max_length=200, description="Human-readable workflow name")
+    description: str = Field(..., min_length=1, max_length=1000, description="Workflow description")
+    webhook_path: str = Field(
+        ...,
+        min_length=1,
+        max_length=200,
+        description="n8n webhook path segment (no scheme/host)",
+    )
+    enabled: bool = Field(True, description="Whether this workflow may be triggered")
+    parameters: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="JSON Schema for workflow input parameters (properties, required, etc.)",
+    )
 
 
 class Settings(BaseSettings):
@@ -62,6 +87,15 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/gmail/callback"
     GOOGLE_TOKEN_ENCRYPTION_KEY: str = ""
+
+    # n8n Workflow Automation Integration
+    N8N_ENABLED: bool = False
+    N8N_BASE_URL: str = ""
+    N8N_WEBHOOK_AUTH_HEADER: str = "Authorization"
+    N8N_WEBHOOK_AUTH_VALUE: str = ""
+    N8N_REQUEST_TIMEOUT_SECONDS: float = 30.0
+    N8N_MAX_RESPONSE_BYTES: int = 1048576  # 1 MiB
+    N8N_WORKFLOWS_JSON: str = "{}"
 
     # CORS
     FRONTEND_URL: str = "http://localhost:3000"
@@ -158,6 +192,93 @@ class Settings(BaseSettings):
                     )
 
         return self
+
+    @model_validator(mode="after")
+    def validate_n8n_configuration(self) -> "Settings":
+        """Validate n8n integration configuration.
+
+        Never fails application startup when n8n is disabled.
+        When enabled, validates base URL, webhook paths, and workflow definitions.
+        """
+        if not self.N8N_ENABLED:
+            # Disabled: no validation required, safe default
+            self._n8n_workflows: Dict[str, N8NWorkflowConfig] = {}
+            return self
+
+        # n8n is enabled: validate configuration
+        # 1. Parse workflow JSON
+        try:
+            workflows_raw = json.loads(self.N8N_WORKFLOWS_JSON or "{}")
+        except json.JSONDecodeError as e:
+            raise ValueError(
+                f"N8N_WORKFLOWS_JSON is invalid JSON: {e}"
+            ) from e
+
+        if not isinstance(workflows_raw, dict):
+            raise ValueError("N8N_WORKFLOWS_JSON must be a JSON object")
+
+        workflows: Dict[str, N8NWorkflowConfig] = {}
+        for workflow_id, workflow_data in workflows_raw.items():
+            if not isinstance(workflow_data, dict):
+                raise ValueError(f"Workflow '{workflow_id}' must be a JSON object")
+            try:
+                workflow = N8NWorkflowConfig(**workflow_data)
+            except Exception as e:
+                raise ValueError(
+                    f"Invalid workflow configuration for '{workflow_id}': {e}"
+                ) from e
+            workflows[workflow_id] = workflow
+
+        self._n8n_workflows = workflows
+
+        # 2. Validate base URL
+        base_url = (self.N8N_BASE_URL or "").strip()
+        if not base_url:
+            raise ValueError("N8N_BASE_URL must be set when N8N_ENABLED=true")
+
+        is_production = self.is_production
+        parsed_ok = base_url.startswith("http://") or base_url.startswith("https://")
+        if not parsed_ok:
+            raise ValueError(
+                f"N8N_BASE_URL must start with http:// or https://, got: {base_url}"
+            )
+
+        # 3. Production requires HTTPS (except localhost)
+        if is_production:
+            is_localhost = "localhost" in base_url or "127.0.0.1" in base_url
+            if not base_url.startswith("https://") and not is_localhost:
+                raise ValueError(
+                    "N8N_BASE_URL must use https:// in production (localhost exempt)."
+                )
+
+        # 4. Validate webhook paths (no scheme/host, no arbitrary URL construction)
+        webhook_path_pattern = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+        for workflow_id, workflow in workflows.items():
+            path = workflow.webhook_path.strip()
+            if not webhook_path_pattern.match(path):
+                raise ValueError(
+                    f"Workflow '{workflow_id}' has invalid webhook_path '{path}'. "
+                    "Must be alphanumeric with underscores/hyphens only (no scheme, host, or query)."
+                )
+            if not workflow.enabled:
+                # Disabled workflows are still registered but cannot execute
+                pass
+
+        return self
+
+    @property
+    def n8n_workflows(self) -> Dict[str, N8NWorkflowConfig]:
+        """Return the validated n8n workflow allowlist (empty when disabled)."""
+        return getattr(self, "_n8n_workflows", {})
+
+    @property
+    def n8n_configured(self) -> bool:
+        """Return True when n8n is enabled and has a base URL configured."""
+        return bool(
+            self.N8N_ENABLED
+            and self.N8N_BASE_URL
+            and self.N8N_BASE_URL.strip()
+        )
 
     @model_validator(mode="after")
     def validate_rate_limits(self) -> "Settings":

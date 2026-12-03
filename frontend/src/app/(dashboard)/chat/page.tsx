@@ -21,6 +21,13 @@ interface Message {
   pendingApprovalId?: string;
   executionSteps?: AgentStepLog[];
   memoriesUsed?: string[];
+  workflowProposal?: {
+    workflow_name: string;
+    workflow_id: string;
+    natural_instruction: string;
+    structured_payload: Record<string, any>;
+    human_readable_summary: string;
+  };
 }
 
 export default function ChatPage() {
@@ -53,6 +60,11 @@ export default function ChatPage() {
 
       setConversationId(response.conversation_id);
 
+      // Determine if this is a workflow proposal (trigger_n8n_workflow tool)
+      const hasWorkflowTool = response.tool_calls_executed?.some(
+        (tc: { tool_name: string }) => tc.tool_name === 'trigger_n8n_workflow'
+      );
+
       const assistantMessage: Message = {
         role: 'assistant',
         content: response.reply,
@@ -61,6 +73,16 @@ export default function ChatPage() {
         pendingApprovalId: response.pending_approval_id,
         executionSteps: response.execution_steps,
         memoriesUsed: response.memories_used,
+        // Add workflow proposal data if this was an n8n workflow trigger
+        workflowProposal: hasWorkflowTool
+          ? {
+              workflow_name: '',
+              workflow_id: '',
+              natural_instruction: currentInput,
+              structured_payload: {},
+              human_readable_summary: '',
+            }
+          : undefined,
       };
       setMessages((prev) => [...prev, assistantMessage]);
 

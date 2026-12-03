@@ -346,27 +346,44 @@ class TestExistingEndpointsStillWork:
 
 
 class TestGmailOAuthCallbackValidation:
-    """Tests for /api/v1/auth/gmail/callback input validation."""
+    """Tests for /api/v1/auth/gmail/callback input validation and safe browser redirects."""
 
     async def test_gmail_callback_missing_code_returns_422(self, unauth_client: AsyncClient):
-        """Missing required 'code' query parameter returns 422."""
-        response = await unauth_client.get("/api/v1/auth/gmail/callback?state=somestate")
-        assert response.status_code == 422
+        """Missing 'code' query parameter redirects safely to frontend error state."""
+        response = await unauth_client.get(
+            "/api/v1/auth/gmail/callback?state=somestate",
+            follow_redirects=False,
+        )
+        assert response.status_code == 302
+        assert "gmail=error" in response.headers["location"]
+        assert "reason=missing_parameters" in response.headers["location"]
 
     async def test_gmail_callback_missing_state_returns_422(self, unauth_client: AsyncClient):
-        """Missing required 'state' query parameter returns 422."""
-        response = await unauth_client.get("/api/v1/auth/gmail/callback?code=somecode")
-        assert response.status_code == 422
+        """Missing 'state' query parameter redirects safely to frontend error state."""
+        response = await unauth_client.get(
+            "/api/v1/auth/gmail/callback?code=somecode",
+            follow_redirects=False,
+        )
+        assert response.status_code == 302
+        assert "gmail=error" in response.headers["location"]
+        assert "reason=missing_parameters" in response.headers["location"]
 
     async def test_gmail_callback_missing_both_params_returns_422(self, unauth_client: AsyncClient):
-        """Missing both 'code' and 'state' returns 422."""
-        response = await unauth_client.get("/api/v1/auth/gmail/callback")
-        assert response.status_code == 422
+        """Missing both 'code' and 'state' redirects safely to frontend error state."""
+        response = await unauth_client.get(
+            "/api/v1/auth/gmail/callback",
+            follow_redirects=False,
+        )
+        assert response.status_code == 302
+        assert "gmail=error" in response.headers["location"]
+        assert "reason=missing_parameters" in response.headers["location"]
 
     async def test_gmail_callback_invalid_state_returns_400(self, unauth_client: AsyncClient):
-        """Invalid (unknown) state parameter returns 400, not 422."""
+        """Invalid (unknown) state parameter redirects safely to frontend error state."""
         response = await unauth_client.get(
-            "/api/v1/auth/gmail/callback?code=somecode&state=unknown-state"
+            "/api/v1/auth/gmail/callback?code=somecode&state=unknown-state",
+            follow_redirects=False,
         )
-        assert response.status_code == 400
-        assert "Invalid or expired state parameter" in response.json()["detail"]
+        assert response.status_code == 302
+        assert "gmail=error" in response.headers["location"]
+        assert "reason=invalid_state" in response.headers["location"]
