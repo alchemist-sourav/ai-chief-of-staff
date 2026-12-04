@@ -302,11 +302,6 @@ export function GmailIntelligenceContent() {
     }
   }, []);
 
-  const fetchClassifications = useCallback(async () => {
-    // Classifications are returned with each persisted email by /gmail/synced-emails.
-    await fetchEmails();
-  }, [fetchEmails]);
-
   const fetchSyncStatus = useCallback(async () => {
     try {
       const status = await api.getSyncStatus();
@@ -328,9 +323,8 @@ export function GmailIntelligenceContent() {
       return;
     }
     fetchEmails();
-    fetchClassifications();
     fetchSyncStatus();
-  }, [authLoading, user, router, fetchEmails, fetchClassifications, fetchSyncStatus]);
+  }, [authLoading, user, router, fetchEmails, fetchSyncStatus]);
 
   const handleSync = async () => {
     setIsSyncing(true);
@@ -559,7 +553,9 @@ export function GmailIntelligenceContent() {
           <Badge variant="outline" className={cn(
             syncStatus?.status === 'syncing'
               ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400'
-              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400'
+              : syncStatus?.status === 'error'
+                ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400'
+                : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400'
           )}>
             {syncStatus?.status === 'syncing' ? (
               <>
@@ -570,7 +566,8 @@ export function GmailIntelligenceContent() {
                 Syncing
               </>
             ) : (
-              'Synced'
+              syncStatus?.status === 'never' ? 'Not synced yet' :
+              syncStatus?.status === 'error' ? 'Sync error' : 'Synced'
             )}
           </Badge>
           <Button
