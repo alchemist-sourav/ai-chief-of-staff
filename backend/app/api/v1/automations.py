@@ -290,8 +290,20 @@ async def generate_proposal(
             "parameters": {},
         }
 
-    # Extract structured parameters from natural language
+    # Merge explicit user-provided fields with deterministic extraction.
+    # Explicit values win; they are never inferred from the connected Gmail identity.
     extracted = extract_from_natural_language(natural_instruction, workflow_config)
+    extracted.update({
+        key: value
+        for key, value in (request_data.input or {}).items()
+        if value is not None and value != ""
+    })
+
+    if not natural_instruction.strip() and not extracted:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Enter an instruction or provide the required workflow fields.",
+        )
 
     # Validate required fields
     validation_errors = validate_payload_fields(extracted, workflow_config)
