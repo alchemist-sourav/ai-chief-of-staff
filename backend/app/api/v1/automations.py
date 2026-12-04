@@ -420,6 +420,14 @@ async def request_workflow_trigger(
     from app.services.approval_service import ApprovalService
 
     input_data = request_data.input or {}
+    workflow_parameters = workflow.parameters or {}
+    validation_errors = validate_payload_fields(input_data, {"parameters": workflow_parameters})
+    if validation_errors:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="; ".join(validation_errors),
+        )
+
     proposed_payload = {
         "workflow_id": workflow_id,
         "workflow_name": workflow.name,
