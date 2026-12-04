@@ -25,9 +25,9 @@ test.describe('Tasks', () => {
 
   test('filter tasks by priority using Radix Select', async ({ page }) => {
     // Create tasks with different priorities
-    await createTask(page, 'High priority task', 'This task has HIGH priority');
-    await createTask(page, 'Medium priority task', 'This task has MEDIUM priority');
-    await createTask(page, 'Low priority task', 'This task has LOW priority');
+    await createTask(page, 'High priority task', 'This task has HIGH priority', 'HIGH');
+    await createTask(page, 'Medium priority task', 'This task has MEDIUM priority', 'MEDIUM');
+    await createTask(page, 'Low priority task', 'This task has LOW priority', 'LOW');
 
     // Filter by HIGH priority using the Radix Select helper
     await selectRadixOption(page, 'All Priorities', 'HIGH');
@@ -38,17 +38,16 @@ test.describe('Tasks', () => {
     await expect(lowTask).not.toBeVisible();
 
     // Filter by MEDIUM priority
-    await selectRadixOption(page, 'All Priorities', 'MEDIUM');
+    await selectRadixOption(page, 'HIGH', 'MEDIUM');
     await expect(page.getByText('Medium priority task')).toBeVisible();
     await expect(page.getByText('High priority task')).not.toBeVisible();
 
     // Filter by LOW priority
-    await selectRadixOption(page, 'All Priorities', 'LOW');
+    await selectRadixOption(page, 'MEDIUM', 'LOW');
     await expect(page.getByText('Low priority task')).toBeVisible();
     await expect(page.getByText('Medium priority task')).not.toBeVisible();
 
-    // Show all priorities (select 'All Priorities' option or clear filter)
-    // Reset by selecting all priorities or clearing the filter
-    await selectRadixOption(page, 'All Priorities', 'URGENT');
+    // Reset to an unfiltered state
+    await selectRadixOption(page, 'LOW', 'URGENT');
   });
 });

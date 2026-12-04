@@ -9,17 +9,20 @@ Scopes used:
   - https://www.googleapis.com/auth/gmail.send
 """
 
+import asyncio
 import base64
+import binascii
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 from typing import AsyncGenerator, Optional, Dict, Any, List
 
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from sqlalchemy import update as sa_update
+from sqlalchemy import update as sa_update, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db, async_session_factory
@@ -30,6 +33,24 @@ settings = get_settings()
 logger = logging.getLogger("ai_chief_of_staff.gmail_service")
 
 
+# Maximum number of emails to process in a single sync batch
+SYNC_BATCH_SIZE = 50
+
+# Reuse a verified Gmail connection for a short period. Without this, a sync
+# refreshes the OAuth token and calls getProfile for every single message.
+CONNECTION_CACHE_SECONDS = 300
+
+# Per-user sync locks to prevent concurrent syncs for the same user
+_sync_locks: Dict[str, asyncio.Lock] = {}
+
+
+def _get_sync_lock(user_id: str) -> asyncio.Lock:
+    """Get or create a sync lock for a user."""
+    if user_id not in _sync_locks:
+        _sync_locks[user_id] = asyncio.Lock()
+    return _sync_locks[user_id]
+
+
 class GmailService:
     """Service for interacting with the Gmail API on behalf of a user."""
 
@@ -37,6 +58,9 @@ class GmailService:
         self.user_id = user_id
         self.session = session
         self._service = None
+        self._connected_user = None
+        self._connected_at: Optional[datetime] = None
+        self._last_history_truncated = False
 
     @asynccontextmanager
     async def _db_session(self) -> AsyncGenerator[AsyncSession, None]:
@@ -151,6 +175,19 @@ class GmailService:
             Dict with 'service' (Gmail API instance) and 'user' (User entity),
             or None if no credentials are found or refresh fails.
         """
+        now = datetime.now(timezone.utc)
+        if (
+            self._service is not None
+            and self._connected_user is not None
+            and self._connected_at is not None
+            and (now - self._connected_at).total_seconds() < CONNECTION_CACHE_SECONDS
+        ):
+            return {"service": self._service, "user": self._connected_user}
+
+        self._service = None
+        self._connected_user = None
+        self._connected_at = None
+
         creds = await self._get_user_credentials()
         if not creds:
             logger.warning(f"User {self.user_id} has no connected Gmail account")
@@ -276,6 +313,9 @@ class GmailService:
             from app.models.user import User
             user = await db_session.get(User, self.user_id)
 
+        self._connected_user = user
+        self._connected_at = datetime.now(timezone.utc)
+
         logger.debug(f"User {self.user_id}: connect() successful, service built")
         return {"service": self._service, "user": user}
 
@@ -336,13 +376,7 @@ class GmailService:
 
                 # Parse date
                 date_str = header_dict.get("Date", "")
-                parsed_date = datetime.now(timezone.utc)
-                if date_str:
-                    try:
-                        from email.utils import parsedate_to_datetime
-                        parsed_date = parsedate_to_datetime(date_str)
-                    except Exception:
-                        pass
+                parsed_date = self._parse_message_date(date_str)
 
                 email_summaries.append({
                     "id": msg["id"],
@@ -384,6 +418,75 @@ class GmailService:
             return "high"
         return "normal"
 
+    @staticmethod
+    def _decode_body_data(data: str) -> str:
+        """Decode a Gmail body payload, tolerating missing base64 padding."""
+        if not data:
+            return ""
+
+        encoded = data.strip()
+        padded = encoded + ("=" * (-len(encoded) % 4))
+
+        try:
+            return base64.urlsafe_b64decode(padded).decode("utf-8", errors="replace")
+        except (binascii.Error, ValueError):
+            try:
+                return base64.b64decode(padded).decode("utf-8", errors="replace")
+            except (binascii.Error, ValueError):
+                logger.warning("Unable to decode Gmail message body payload")
+                return ""
+
+    @classmethod
+    def _extract_message_bodies(cls, payload: Dict[str, Any]) -> tuple[str, str]:
+        """Recursively extract plain-text and HTML bodies from a Gmail payload.
+
+        Gmail nests text parts inside ``multipart/alternative`` and
+        ``multipart/mixed`` containers, so only inspecting top-level parts can
+        silently drop the actual message body.
+        """
+        plain_parts: List[str] = []
+        html_parts: List[str] = []
+
+        def walk(part: Dict[str, Any]) -> None:
+            mime_type = (part.get("mimeType") or "").lower()
+            filename = part.get("filename") or ""
+            body = part.get("body") or {}
+            data = body.get("data")
+
+            # Attachment bodies are not message content.
+            if data and not filename:
+                decoded = cls._decode_body_data(data)
+                if decoded:
+                    if mime_type == "text/plain":
+                        plain_parts.append(decoded)
+                    elif mime_type == "text/html":
+                        html_parts.append(decoded)
+
+            for child in part.get("parts") or []:
+                if isinstance(child, dict):
+                    walk(child)
+
+        if isinstance(payload, dict):
+            walk(payload)
+
+        return "\n\n".join(plain_parts).strip(), "\n\n".join(html_parts).strip()
+
+    @staticmethod
+    def _parse_message_date(date_str: str) -> datetime:
+        """Parse a Gmail Date header, falling back safely on malformed input."""
+        if not date_str:
+            return datetime.now(timezone.utc)
+
+        try:
+            parsed = parsedate_to_datetime(date_str)
+        except (TypeError, ValueError, OverflowError):
+            logger.warning(f"Unable to parse Gmail message date: {date_str!r}")
+            return datetime.now(timezone.utc)
+
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+
     async def read_email_full(self, email_id: str) -> Optional[Dict[str, Any]]:
         """Read the full content of a specific email.
 
@@ -411,31 +514,7 @@ class GmailService:
             headers = payload.get("headers", [])
             header_dict = {h["name"]: h["value"] for h in headers}
 
-            # Extract body from multipart or plain text
-            body = ""
-            body_html = ""
-            parts = payload.get("parts", [])
-
-            if parts:
-                for part in parts:
-                    mime_type = part.get("mimeType", "")
-                    if mime_type == "text/plain":
-                        data = part.get("body", {}).get("data", "")
-                        if data:
-                            body = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
-                    elif mime_type == "text/html":
-                        data = part.get("body", {}).get("data", "")
-                        if data:
-                            body_html = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
-                # If no parts matched, try the payload directly
-                if not body:
-                    data = payload.get("body", {}).get("data", "")
-                    if data:
-                        body = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
-            else:
-                data = payload.get("body", {}).get("data", "")
-                if data:
-                    body = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+            body, body_html = self._extract_message_bodies(payload)
 
             # Parse date
             date_str = ""
@@ -443,8 +522,7 @@ class GmailService:
                 if h["name"].lower() == "date":
                     date_str = h["value"]
                     break
-            from email.utils import parsedate_to_datetime
-            parsed_date = parsedate_to_datetime(date_str) if date_str else datetime.now(timezone.utc)
+            parsed_date = self._parse_message_date(date_str)
 
             return {
                 "id": msg_data.get("id"),
@@ -452,6 +530,7 @@ class GmailService:
                 "subject": header_dict.get("Subject", ""),
                 "sender": header_dict.get("From", ""),
                 "recipient": header_dict.get("To", ""),
+                "cc": header_dict.get("Cc", ""),
                 "date": parsed_date,
                 "date_raw": date_str,
                 "body": body,
@@ -603,16 +682,402 @@ class GmailService:
         msg["From"] = sender
         msg["Subject"] = subject
 
+        msg.set_content(body)
+
         if body_html:
-            # Set payload as plain text first, then add HTML as an alternative
-            # part. set_payload() accepts no subtype argument on EmailMessage.
-            msg.set_payload(body)
             msg.add_alternative(body_html, subtype="html")
-            msg.set_charset(None)
-        else:
-            msg.set_payload(body)
 
         # Convert to raw string and base64url encode
         raw_string = msg.as_string()
         encoded = base64.urlsafe_b64encode(raw_string.encode("utf-8")).decode("utf-8")
         return encoded
+
+    async def get_sync_state(self, session: AsyncSession) -> Optional[Dict[str, Any]]:
+        """Get the current sync state for the user."""
+        from app.models.email import EmailSyncState
+        stmt = select(EmailSyncState).where(EmailSyncState.user_id == self.user_id)
+        result = await session.execute(stmt)
+        sync_state = result.scalar_one_or_none()
+        
+        if not sync_state:
+            return None
+        
+        return {
+            "last_history_id": sync_state.last_history_id,
+            "last_sync_at": sync_state.last_sync_at.isoformat() if sync_state.last_sync_at else None,
+            "last_sync_status": sync_state.last_sync_status,
+            "last_sync_error": sync_state.last_sync_error,
+            "emails_processed": sync_state.emails_processed,
+        }
+
+    async def update_sync_state(
+        self,
+        session: AsyncSession,
+        last_history_id: Optional[str] = None,
+        status: Optional[str] = None,
+        error: Optional[str] = None,
+        emails_processed: Optional[int] = None,
+    ) -> None:
+        """Update the sync state for the user."""
+        from app.models.email import EmailSyncState
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        
+        # Use upsert for cross-database compatibility
+        stmt = select(EmailSyncState).where(EmailSyncState.user_id == self.user_id)
+        result = await session.execute(stmt)
+        sync_state = result.scalar_one_or_none()
+        
+        now = datetime.now(timezone.utc)
+        
+        if sync_state:
+            if last_history_id is not None:
+                sync_state.last_history_id = last_history_id
+            if status is not None:
+                sync_state.last_sync_status = status
+            if error is not None:
+                sync_state.last_sync_error = error
+            if emails_processed is not None:
+                sync_state.emails_processed = emails_processed
+            sync_state.last_sync_at = datetime.now(timezone.utc)
+            sync_state.updated_at = datetime.now(timezone.utc)
+        else:
+            sync_state = EmailSyncState(
+                user_id=self.user_id,
+                last_history_id=last_history_id,
+                last_sync_at=datetime.now(timezone.utc),
+                last_sync_status=status or "pending",
+                last_sync_error=error,
+                emails_processed=emails_processed or 0,
+            )
+            session.add(sync_state)
+        
+        await session.commit()
+
+    async def get_history_id(self) -> Optional[str]:
+        """Get the current history ID from Gmail."""
+        result = await self.connect()
+        if not result:
+            return None
+        
+        service = result["service"]
+        try:
+            profile = service.users().getProfile(userId="me").execute()
+            return profile.get("historyId")
+        except HttpError as e:
+            logger.error(f"Failed to get history ID for user {self.user_id}: {e}")
+            return None
+
+    async def list_history(
+        self,
+        start_history_id: str,
+        max_results: int = 100,
+        max_pages: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """List all Gmail history changes from a given history ID.
+
+        Gmail paginates history records with ``nextPageToken``. Reading only the
+        first page can miss messages when more than ``max_results`` changes are
+        pending, so follow tokens up to ``max_pages``.
+        """
+        result = await self.connect()
+        if not result:
+            return []
+
+        service = result["service"]
+        history: List[Dict[str, Any]] = []
+        page_token: Optional[str] = None
+        self._last_history_truncated = False
+
+        try:
+            for _ in range(max(1, max_pages)):
+                params: Dict[str, Any] = {
+                    "userId": "me",
+                    "startHistoryId": start_history_id,
+                    "maxResults": max_results,
+                }
+                if page_token:
+                    params["pageToken"] = page_token
+
+                response = service.users().history().list(**params).execute()
+                history.extend(response.get("history", []))
+
+                page_token = response.get("nextPageToken")
+                if not page_token:
+                    break
+
+            self._last_history_truncated = bool(page_token)
+            return history
+        except HttpError as e:
+            logger.error(f"Gmail API error listing history for user {self.user_id}: {e}")
+            return []
+
+    async def sync_emails_incremental(
+        self,
+        session: AsyncSession,
+        max_batches: int = 10,
+    ) -> Dict[str, Any]:
+        """Perform incremental email synchronization using Gmail history API.
+        
+        Uses a per-user lock to prevent concurrent syncs for the same user,
+        which can occur when n8n retries requests due to Cloudflare timeouts.
+        """
+        from app.models.email import Email
+        
+        # Acquire per-user sync lock to prevent concurrent syncs
+        lock = _get_sync_lock(self.user_id)
+        async with lock:
+            logger.debug(f"User {self.user_id}: Acquired sync lock")
+            
+            # Get current sync state
+            sync_state = await self.get_sync_state(session)
+            last_history_id = sync_state.get("last_history_id") if sync_state else None
+            
+            # Get current history ID from Gmail
+            current_history_id = await self.get_history_id()
+            if not current_history_id:
+                return {"status": "error", "message": "Failed to get current history ID"}
+            
+            # If no previous sync, do a full sync (limited)
+            if not last_history_id:
+                logger.info(f"User {self.user_id}: No previous sync state, performing initial sync")
+                return await self._sync_recent_emails(session, max_results=SYNC_BATCH_SIZE)
+            
+            # If history ID hasn't changed, no new emails. However, if a prior
+            # sync advanced the cursor without persisting any emails (for
+            # example because storage failed), treat the cursor as untrusted
+            # and recover by backfilling recent inbox emails. This preserves
+            # the stored sync state rather than resetting it.
+            if last_history_id == current_history_id:
+                stored_count = await session.scalar(
+                    select(func.count()).select_from(Email).where(
+                        Email.user_id == self.user_id
+                    )
+                )
+                if not stored_count:
+                    logger.warning(
+                        f"User {self.user_id}: sync cursor unchanged but no emails "
+                        "stored; performing recovery backfill"
+                    )
+                    return await self._sync_recent_emails(
+                        session, max_results=SYNC_BATCH_SIZE
+                    )
+                return {"status": "no_changes", "last_history_id": current_history_id}
+            
+            # Fetch history changes. max_batches bounds the number of history
+            # pages fetched; if Gmail still has more pages, the cursor must not
+            # advance or unprocessed changes would be skipped permanently.
+            history = await self.list_history(
+                last_history_id, max_pages=max(1, max_batches)
+            )
+            history_truncated = self._last_history_truncated
+            if not history:
+                # History may have expired, fall back to recent emails
+                logger.warning(f"User {self.user_id}: History expired or empty, falling back to recent emails")
+                return await self._sync_recent_emails(session, max_results=SYNC_BATCH_SIZE)
+            
+            # Process history changes
+            new_message_ids = set()
+            deleted_message_ids = set()
+            
+            for record in history:
+                messages_added = record.get("messagesAdded", [])
+                for msg_added in messages_added:
+                    message = msg_added.get("message", {})
+                    msg_id = message.get("id")
+                    if msg_id:
+                        new_message_ids.add(msg_id)
+                
+                messages_deleted = record.get("messagesDeleted", [])
+                for msg_deleted in messages_deleted:
+                    message = msg_deleted.get("message", {})
+                    msg_id = message.get("id")
+                    if msg_id:
+                        deleted_message_ids.add(msg_id)
+            
+            # Remove deleted IDs from new ones
+            new_message_ids -= deleted_message_ids
+            
+            if not new_message_ids:
+                # Update history ID even if no new messages
+                await self.update_sync_state(
+                    session=session,
+                    last_history_id=current_history_id,
+                    status="completed",
+                    emails_processed=0,
+                )
+                return {"status": "completed", "new_emails": 0, "last_history_id": current_history_id}
+            
+            # Fetch and store every message in the fetched history window. A
+            # fixed slice here would silently drop messages beyond the slice
+            # while still advancing the cursor.
+            processed = 0
+            errors = 0
+
+            for msg_id in sorted(new_message_ids):
+                try:
+                    stored = await self._fetch_and_store_email(msg_id)
+                    if stored:
+                        processed += 1
+                except Exception as e:
+                    logger.error(f"Failed to process email {msg_id}: {e}")
+                    errors += 1
+
+            # Update sync state. Only advance the cursor when every message was
+            # handled successfully and the entire history window was read;
+            # otherwise leave it in place so pending changes are retried.
+            if errors == 0 and not history_truncated:
+                await self.update_sync_state(
+                    session=session,
+                    last_history_id=current_history_id,
+                    status="completed",
+                    emails_processed=processed,
+                )
+            else:
+                if history_truncated:
+                    error_message = "More Gmail history pages remain; cursor not advanced"
+                else:
+                    error_message = "Some emails failed to process"
+                await self.update_sync_state(
+                    session=session,
+                    status="partial",
+                    error=error_message,
+                    emails_processed=processed,
+                )
+
+            return {
+                "status": "completed" if errors == 0 and not history_truncated else "partial",
+                "new_emails": processed,
+                "errors": errors,
+                "history_truncated": history_truncated,
+                "last_history_id": (
+                    current_history_id
+                    if errors == 0 and not history_truncated
+                    else last_history_id
+                ),
+            }
+
+    async def _sync_recent_emails(self, session: AsyncSession, max_results: int = SYNC_BATCH_SIZE) -> Dict[str, Any]:
+        """Fallback: sync recent emails when history is unavailable."""
+        emails = await self.retrieve_recent_emails(max_results=max_results)
+        
+        from app.models.email import Email
+        processed = 0
+        errors = 0
+        
+        for email_data in emails:
+            try:
+                # Check if email already exists
+                stmt = select(Email).where(
+                    Email.user_id == self.user_id,
+                    Email.gmail_message_id == email_data["id"],
+                )
+                result = await session.execute(stmt)
+                existing = result.scalar_one_or_none()
+                
+                if not existing:
+                    email = Email(
+                        user_id=self.user_id,
+                        gmail_message_id=email_data["id"],
+                        gmail_thread_id=email_data.get("thread_id"),
+                        subject=email_data.get("subject"),
+                        sender=email_data.get("sender"),
+                        recipients={"to": email_data.get("recipient")} if email_data.get("recipient") else None,
+                        received_at=datetime.fromisoformat(email_data["date"].replace("Z", "+00:00")) if email_data.get("date") else None,
+                        snippet=email_data.get("snippet"),
+                        labels=email_data.get("labels", []),
+                        sync_cursor=None,
+                    )
+                    session.add(email)
+                    processed += 1
+            except Exception as e:
+                errors += 1
+                logger.error(f"Failed to store email {email_data.get('id')}: {e}")
+        
+        await session.commit()
+        
+        # Update sync state. Only advance the history cursor when every email
+        # was stored successfully; otherwise leave it unchanged so the failed
+        # emails are retried on the next sync.
+        current_history_id = await self.get_history_id()
+        if errors == 0:
+            await self.update_sync_state(
+                session=session,
+                last_history_id=current_history_id,
+                status="completed",
+                emails_processed=processed,
+            )
+        else:
+            await self.update_sync_state(
+                session=session,
+                status="partial",
+                error="Some emails failed to store",
+                emails_processed=processed,
+            )
+        
+        return {
+            "status": "completed" if errors == 0 else "partial",
+            "new_emails": processed,
+            "errors": errors,
+            "last_history_id": current_history_id if errors == 0 else None,
+        }
+
+    async def _fetch_and_store_email(self, msg_id: str) -> bool:
+        """Fetch a single email from Gmail and store it.
+
+        Returns True when a new email row was stored, False when the message
+        was already present. Raises if the message could not be fetched so the
+        caller can avoid advancing the history cursor past it.
+        """
+        from app.models.email import Email
+        
+        async with self._db_session() as session:
+            # Check if already exists
+            stmt = select(Email).where(
+                Email.user_id == self.user_id,
+                Email.gmail_message_id == msg_id,
+            )
+            result = await session.execute(stmt)
+            if result.scalar_one_or_none():
+                return False  # Already exists
+            
+            # Fetch full email
+            result = await self.connect()
+            if not result:
+                raise RuntimeError(f"Gmail not connected for user {self.user_id}")
+            
+            service = result["service"]
+            msg_data = service.users().messages().get(
+                userId="me",
+                id=msg_id,
+                format="full",
+            ).execute()
+            
+            # Parse email
+            payload = msg_data.get("payload", {})
+            headers = payload.get("headers", [])
+            header_dict = {h["name"]: h["value"] for h in headers}
+            
+            body, body_html = self._extract_message_bodies(payload)
+
+            # Parse date
+            date_str = header_dict.get("Date", "")
+            parsed_date = self._parse_message_date(date_str)
+
+            email = Email(
+                user_id=self.user_id,
+                gmail_message_id=msg_id,
+                gmail_thread_id=msg_data.get("threadId"),
+                subject=header_dict.get("Subject", ""),
+                sender=header_dict.get("From", ""),
+                recipients={"to": header_dict.get("To", "")} if header_dict.get("To") else None,
+                received_at=parsed_date,
+                snippet=msg_data.get("snippet", ""),
+                body=body,
+                body_html=body_html,
+                labels=msg_data.get("labelIds", []),
+            )
+            
+            session.add(email)
+            await session.commit()
+            return True

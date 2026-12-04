@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Any, List, Optional
 from datetime import datetime
 from pydantic import BaseModel
 
@@ -36,3 +36,31 @@ class EmailFull(BaseModel):
     body_html: Optional[str] = None
     labels: List[str]
     snippet: str = ""
+
+
+class EmailClassificationSummary(BaseModel):
+    """Stored AI classification for a synced email."""
+
+    category: str
+    confidence: float
+    reason: Optional[str] = None
+    summary: Optional[str] = None
+    action_items: Optional[List[Any]] = None
+    deadlines: Optional[List[Any]] = None
+    suggested_action: Optional[str] = None
+    reply_required: bool = False
+
+
+class SyncedEmail(BaseModel):
+    """A persisted email with its stored classification (dashboard listing)."""
+
+    id: str
+    thread_id: Optional[str] = None
+    subject: Optional[str] = None
+    sender: Optional[str] = None
+    recipient: Optional[str] = None
+    date: Optional[str] = None
+    snippet: Optional[str] = None
+    labels: List[str] = []
+    importance: str = "normal"
+    classification: Optional[EmailClassificationSummary] = None

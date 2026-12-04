@@ -1,56 +1,36 @@
-# Final Repository Verification — AI Chief of Staff
+# Final Audit Summary — Historical Snapshot and Product Direction
 
-## Backend Test Results
-```
-python -m pytest tests/ -q
-118 passed, 0 failed
-```
+> This is a historical audit snapshot, not a live assertion that every feature remains implemented or that integrations work. Current requirements are in [docs/EMAIL_INTELLIGENCE_PRODUCT_CHARTER.md](docs/EMAIL_INTELLIGENCE_PRODUCT_CHARTER.md). Current status belongs in [docs/PROJECT_STATUS_AND_ROADMAP.md](docs/PROJECT_STATUS_AND_ROADMAP.md).
 
-### Failed Tests
-| Test Name | Expected | Actual | Failure Reason |
-|---|---|---|---|
-| `test_login_rate_limiting_enforced` | 429 on 6th request | 401 on all 6 requests | Rate limiting decorator not applied at import time |
-| `test_registration_rate_limiting_enforced` | 429 on 4th request | 201 on all 4 requests | Rate limiting decorator not applied at import time |
+## Original product requirement
+AI Chief of Staff's defining automation is a personal Gmail intelligence assistant:
+- Automatically retrieve new messages from each user's own connected Gmail.
+- Classify each message as Important, Normal, Spam, or Suspicious.
+- Independently identify whether a reply is needed.
+- Summarize messages and extract actions/deadlines.
+- Prepare suggested replies for user review.
+- Send only after explicit approval through the same user's Gmail OAuth connection.
 
-### Root Cause
-The `ConditionalLimiter.limit()` decorator is applied to auth routes at **module import time**. The decorator's condition evaluation happens at decoration time, not at request time.
+The primary experience is not a natural-language form for manually triggering a generic Daily Email workflow.
 
-At module import time:
-- `RATELIMIT_ENABLED=false` (from `.env`)
-- `limiter.enabled=False` (from `settings.RATELIMIT_ENABLED`)
-- Decorator condition: `not False and not False` = `True` → function returned **undecorated**
-- No rate limiting is in effect
+## Architecture decision
+- **FastAPI** owns authorization, eligible-user selection, sync orchestration, persistence, AI orchestration and API status.
+- **GmailService** accesses each user's inbox through that user's encrypted OAuth credentials.
+- **AI service** classifies, detects reply requirements, summarizes, extracts actions and drafts. Email content is untrusted input.
+- **ApprovalService** is the mandatory gate for sending.
+- **n8n Cloud** schedules and coordinates calls to FastAPI. It does not access Gmail, hold user tokens, classify or send email.
+- **Database** stores user-scoped email data, analysis, sync state and drafts with ownership/deduplication constraints.
+- **Frontend** provides Gmail Intelligence, Needs Reply, email details, sync status and draft review.
 
-The tests set `limiter.enabled = True` at the start of each test, but this runtime change **cannot re-apply** the decorator that was already decided at import time. The slowapi decorator's internal state was never set up, so no 429 responses are ever generated.
+## Legacy architecture warning
+The historical docs/N8N_EMAIL_WORKFLOW.json / Daily Email workflow uses a Google Gmail node configured with n8n-owned OAuth credentials. Messages originate from the configured n8n account, not the individual user's account. This conflicts with personal Gmail architecture.
 
-### Files Modified (during this fix attempt)
-1. `backend/app/core/limiter.py` — Temporary changes to `test_rate_limit()` and `ConditionalLimiter.limit()` (reverted)
-2. `backend/tests/conftest.py` — Temporary addition of env var override (reverted)
+Export and back up the live workflow before migration. Replace its role with a scheduled authenticated FastAPI trigger. Preserve execution history. Sending remains in FastAPI/GmailService after ApprovalService approval.
 
-**All changes were reverted to their original state** — no code modifications are retained.
+## Historical implementation claims
+Earlier reports described Gmail OAuth, encrypted token storage, Gmail read/send endpoints, ApprovalService, generic n8n triggering and mocked tests. Recheck all claims against the current branch. Mocked Google API tests do not prove live OAuth or delivery; mocked n8n tests do not prove a live Cloud workflow.
 
-### Verified Results (after reverting all changes)
-- **Backend:** 118 passed, 0 failed (same as before the fix attempt)
-- **Frontend:** `typecheck` PASS, `lint` PASS, `build` PASS (12 pages)
-- **No source code was permanently modified** — all changes were reverted
-- **No test files were deleted or renamed**
-- **No database records or migrations were affected**
+## MVP completion definition
+Connect Gmail → scheduled incremental sync → AI classify → identify Needs Reply → summarize/extract actions → dashboard → suggested reply → explicit approval → send via user's Gmail.
 
-### Remaining Known Issue
-The two rate-limiting tests (`test_login_rate_limiting_enforced`, `test_registration_rate_limiting_enforced`) fail due to a **test infrastructure limitation**: the `ConditionalLimiter` decorator condition is evaluated at module import time, when `limiter.enabled` is `False` (per `.env` configuration `RATELIMIT_ENABLED=false`). The tests set `limiter.enabled = True` at runtime, but the decorator was already applied (as undecorated) at import time, so the runtime change has no effect.
-
-This is a **test architecture issue**, not a production bug. In production, `RATELIMIT_ENABLED` is typically `true` and rate limiting works correctly. The tests are designed to verify rate-limit enforcement, but the import-time decorator evaluation prevents this in the current configuration.
-
-### Frontend Verification
-```
-npm run typecheck → PASS (0 errors)
-npm run lint       → PASS (0 warnings/errors)
-npm run build      → PASS (12 pages, CSS generated, optimized)
-```
-
-### Final Status
-- **Repository:** Clean, no permanent code modifications
-- **Backend tests:** 116/118 passing (2 pre-existing test infrastructure failures)
-- **Frontend:** All checks pass
-- **Security fixes:** IDOR prevention, Groq model fix, error disclosure hardening all retained from earlier audit
-- **GitHub readiness:** Maintained — no secrets committed, `.gitignore` proper
+Do not mark a stage complete without source evidence and appropriate verification.

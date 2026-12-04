@@ -107,6 +107,7 @@ class N8NService:
                         "id": workflow_id,
                         "name": workflow.name,
                         "description": workflow.description,
+                        "parameters": workflow.parameters or {},
                     }
                 )
         return result

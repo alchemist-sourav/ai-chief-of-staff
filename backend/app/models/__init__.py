@@ -6,6 +6,7 @@ from app.models.task import Task
 from app.models.memory import UserMemory
 from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonical_payload_hash
 from app.models.oauth_state import OAuthState
+from app.models.email import Email, EmailClassification, EmailSyncState, EmailDraft
 
 __all__ = [
     "Base",
@@ -20,4 +21,8 @@ __all__ = [
     "ApprovalStatus",
     "compute_canonical_payload_hash",
     "OAuthState",
+    "Email",
+    "EmailClassification",
+    "EmailSyncState",
+    "EmailDraft",
 ]

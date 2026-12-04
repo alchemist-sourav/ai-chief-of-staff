@@ -11,11 +11,13 @@ import {
   FileCheck,
   Settings,
   Rocket,
+  Mail,
 } from 'lucide-react';
 
 const navigation = [
   { name: 'Overview', href: '/', icon: LayoutDashboard },
   { name: 'AI Assistant', href: '/chat', icon: Bot },
+  { name: 'Gmail Intelligence', href: '/gmail', icon: Mail },
   { name: 'Tasks', href: '/tasks', icon: CheckSquare },
   { name: 'Memory', href: '/memory', icon: Database },
   { name: 'Approvals', href: '/approvals', icon: FileCheck },

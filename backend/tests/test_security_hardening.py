@@ -274,9 +274,18 @@ def _parse_rate_limit(limit_str: str) -> int:
 
 
 @pytest.mark.asyncio
-async def test_login_rate_limiting_enforced(unauth_client: AsyncClient, test_user: User):
+async def test_login_rate_limiting_enforced(
+    unauth_client: AsyncClient, test_user: User, monkeypatch
+):
     """Login rate limit enforces HTTP 429 when the configured limit is exceeded."""
     from app.core.config import get_settings
+
+    # Avoid paying bcrypt cost for every attempt; otherwise the per-minute
+    # rate-limit window can reset before the configured count is reached.
+    monkeypatch.setattr(
+        "app.services.auth_service.verify_and_check_rehash",
+        lambda *args, **kwargs: (False, False),
+    )
 
     settings = get_settings()
     limit_count = _parse_rate_limit(settings.RATELIMIT_LOGIN)

@@ -18,6 +18,7 @@ from httpx import AsyncClient, ASGITransport
 
 from app.models.base import Base
 from app.models.user import User
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import create_access_token, hash_password
 from app.core.limiter import limiter, conditional_limiter, sync_limiter_state
@@ -55,6 +56,13 @@ async def setup_test_db():
     # are separate Limiter instances with independent storage; reset both.
     for _limiter in (limiter, conditional_limiter._limiter):
         _limiter.reset()
+    # Clear the cached Settings instance before every test so each test recomputes
+    # configuration from the current (monkeypatch-restored) environment. Tests that
+    # monkeypatch env vars call get_settings.cache_clear() themselves, but monkeypatch
+    # only restores os.environ at teardown -- it does NOT restore the lru_cache. Without
+    # this, a polluted settings cache leaks from one test into the next and results
+    # become dependent on execution order.
+    get_settings.cache_clear()
     async with test_engine.begin() as conn:
         await conn.exec_driver_sql("PRAGMA foreign_keys = ON;")
         await conn.run_sync(Base.metadata.create_all)
