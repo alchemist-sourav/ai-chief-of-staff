@@ -479,7 +479,7 @@ export default function AutomationsPage() {
 
       {/* Trigger Dialog */}
       <Dialog open={isTriggerDialogOpen} onOpenChange={setIsTriggerDialogOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="w-[calc(100vw-1.5rem)] max-w-xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Trigger Workflow</DialogTitle>
             <DialogDescription>
