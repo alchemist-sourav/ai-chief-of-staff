@@ -83,6 +83,7 @@ export default function AutomationsPage() {
   const [isTriggerDialogOpen, setIsTriggerDialogOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [triggerInput, setTriggerInput] = useState('');
+  const [workflowInput, setWorkflowInput] = useState<Record<string, string>>({});
   const [triggerReason, setTriggerReason] = useState('');
   const [proposal, setProposal] = useState<TriggerProposal | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -129,6 +130,7 @@ export default function AutomationsPage() {
   const handleTriggerWorkflow = async (workflow: N8NWorkflowInfo) => {
     setSelectedWorkflow(workflow);
     setTriggerInput('');
+    setWorkflowInput({});
     setTriggerReason('');
     setIsTriggerDialogOpen(true);
     setProposal(null);
@@ -138,8 +140,9 @@ export default function AutomationsPage() {
   const handleSubmitTrigger = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedWorkflow) return;
-    if (!triggerInput.trim()) {
-      toast.error('Please enter a natural language instruction');
+    const hasStructuredInput = Object.values(workflowInput).some((value) => value.trim());
+    if (!triggerInput.trim() && !hasStructuredInput) {
+      toast.error('Enter an instruction or fill in the workflow fields');
       return;
     }
 
@@ -150,6 +153,9 @@ export default function AutomationsPage() {
       const result = await api.generateWorkflowProposal({
         workflow_id: selectedWorkflow.id,
         natural_instruction: triggerInput.trim(),
+        input: Object.fromEntries(
+          Object.entries(workflowInput).filter(([, value]) => value.trim()).map(([key, value]) => [key, value.trim()])
+        ),
         reason: triggerReason.trim() || 'User requested workflow execution',
       });
 
@@ -211,6 +217,7 @@ export default function AutomationsPage() {
 
   const handleClear = () => {
     setTriggerInput('');
+    setWorkflowInput({});
     setTriggerReason('');
     setProposal(null);
     setIsGenerating(false);
@@ -494,9 +501,36 @@ export default function AutomationsPage() {
                   <p className="text-xs text-muted-foreground">{selectedWorkflow.description}</p>
                 </div>
 
+                {Object.entries(selectedWorkflow.parameters?.properties ?? {}).map(([fieldName, field]) => {
+                  const required = selectedWorkflow.parameters?.required?.includes(fieldName) ?? false;
+                  const label = field.title || fieldName.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+                  return (
+                    <div className="space-y-1" key={fieldName}>
+                      <Label htmlFor={`workflow-field-${fieldName}`}>
+                        {label}{required ? ' *' : ''}
+                      </Label>
+                      <Input
+                        id={`workflow-field-${fieldName}`}
+                        type={field.format === 'email' ? 'email' : 'text'}
+                        value={workflowInput[fieldName] ?? String(field.default ?? '')}
+                        onChange={(event) => setWorkflowInput((current) => ({
+                          ...current,
+                          [fieldName]: event.target.value,
+                        }))}
+                        placeholder={field.description || `Enter ${label.toLowerCase()}`}
+                        required={required}
+                        disabled={isSubmitting || isGenerating}
+                      />
+                      {field.description && (
+                        <p className="text-xs text-muted-foreground">{field.description}</p>
+                      )}
+                    </div>
+                  );
+                })}
+
                 {/* Natural Language Input Section */}
                 <div className="space-y-1">
-                  <Label htmlFor="workflow-input">Natural Language Instruction</Label>
+                  <Label htmlFor="workflow-input">Natural Language Instruction (optional when fields are filled)</Label>
                   <Textarea
                     id="workflow-input"
                     value={triggerInput}
@@ -613,7 +647,7 @@ export default function AutomationsPage() {
                 </Button>
                 <Button
                   type="submit"
-                  disabled={isSubmitting || isGenerating || !selectedWorkflow}
+                  disabled={isSubmitting || isGenerating || !selectedWorkflow || (!triggerInput.trim() && !Object.values(workflowInput).some((value) => value.trim()))}
                 >
                   {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : ''}
                   {isGenerating ? 'Generating Proposal' : 'Create Proposal'}
