@@ -1,219 +1,252 @@
 # AI Chief of Staff
 
-**A personal AI Chief of Staff with email intelligence at its core.**
+> **A personal AI assistant that turns a user's own Gmail inbox into an organized, approval-first workflow.**
 
-AI Chief of Staff is a personal assistant whose defining automation monitors each user's own connected Gmail inbox, classifies incoming messages, highlights important email, identifies spam and suspicious messages, detects which messages need replies, summarizes conversations, extracts actions and deadlines, and prepares suggested replies for review.
+AI Chief of Staff connects to an individual's Gmail account, synchronizes messages, classifies email, identifies messages that may need a reply, summarizes conversations, extracts action items and deadlines, and prepares reply drafts for the user to review. The user remains in control: **AI-generated drafts are not sent automatically. Sending requires an explicit approval step.**
 
-AI-generated drafts are never sent automatically. A classification is not a send instruction, and sending requires explicit, explicit human approval through the same user's Gmail connection.
+## Why this project
 
-## Problem statement
+Important messages and deadlines are easy to miss in a busy inbox. Manually sorting messages, understanding long threads, extracting follow-ups, and writing replies takes time. AI Chief of Staff brings these steps into one personal dashboard while keeping account access, data ownership, and sending decisions under the user's control.
 
-Professionals spend significant time triaging email: separating signal from noise, spotting messages that need a reply, extracting deadlines and action items, and drafting responses. Existing tools either require manual folder rules, lack per-user context, or automate sending without sufficient human oversight. AI Chief of Staff gives each user a private, approval-gated email triage assistant that works with their own Gmail account.
+## Core capabilities
 
-## Product vision
+- **Personal Gmail connection:** OAuth-based connection for each user; Gmail tokens are encrypted at rest by the backend.
+- **Email synchronization:** incremental synchronization through the connected user's Gmail account, with persisted sync state.
+- **AI email intelligence:** classify messages as Important, Normal, Spam, or Suspicious.
+- **Needs Reply detection:** independently assess whether a message needs a response.
+- **Context extraction:** generate summaries and identify action items and deadlines.
+- **Reply assistance:** prepare editable, thread-aware reply drafts.
+- **Human-in-the-loop approvals:** review and approve proposed actions; sending is a separate, explicit action.
+- **Assistant workspace:** dashboard areas for tasks, memory, conversations, and approvals.
+- **Optional n8n orchestration:** n8n can schedule backend processing; it does not receive Gmail tokens or email bodies and does not send messages.
 
-Every user connects their own Gmail account once. From then on, the system automatically retrieves new messages, classifies them, detects reply needs, summarizes content, extracts actions and deadlines, and prepares suggested drafts — all visible in a dashboard. Nothing is sent until the user explicitly approves it through a human-in-the-loop approval flow. n8n serves only as a scheduler/coordinator that calls the backend; it never touches user Gmail tokens or message bodies.
+## Product workflow
 
-## Key features
+```mermaid
+flowchart TD
+    A[User signs in] --> B[Connect personal Gmail with OAuth]
+    B --> C[Backend encrypts and stores OAuth tokens]
+    C --> D[Sync messages from that user's Gmail]
+    D --> E[AI analyzes each message]
+    E --> F[Classify and detect Needs Reply]
+    F --> G[Summaries, actions and deadlines]
+    G --> H[Show results in dashboard]
+    H --> I[Prepare suggested reply]
+    I --> J[User reviews and edits draft]
+    J --> K[Explicit approval]
+    K --> L[Separate send action]
+    L --> M[Send through the same user's Gmail]
+```
 
-- **Per-user Gmail OAuth** — each user connects their own Gmail account; OAuth tokens are encrypted at rest and never shared.
-- **Automatic incremental synchronization** — new messages are retrieved using each user's own credentials, with duplicate prevention and cursor-based history tracking.
-- **Four-way AI classification** — Important, Normal, Spam, or Suspicious, with confidence and rationale.
-- **Independent Needs Reply detection** — a separate yes/no/uncertain decision with explanation, independent of category.
-- **Summaries, action items and deadlines** — faithful, concise extraction with uncertainty preserved.
-- **Suggested reply drafts** — thread-aware drafts that the user reviews and edits; a draft is never authorization to send.
-- **Approval-gated sending** — `ApprovalService` is the mandatory gate; edits after approval require fresh approval; ownership and duplicate-send protection are enforced.
-- **n8n scheduled orchestration** — n8n triggers an authenticated FastAPI endpoint; the backend selects eligible users itself. n8n never chooses arbitrary user IDs and never accesses Gmail.
-- **Task, memory, conversation and approval management** — broader assistant capabilities supporting the core Gmail intelligence journey.
+## Architecture
 
-## Screenshots
+The frontend communicates with a FastAPI backend. The backend owns authentication, Gmail OAuth, token encryption, synchronization, AI processing, persistence, and approval enforcement. n8n is an optional scheduler/coordinator only.
 
-No screenshots are included in this repository. To generate accurate screenshots, run the application locally (see Local development) and capture the Gmail Intelligence dashboard, email detail, and draft review pages yourself. Do not invent or fabricate images.
+```mermaid
+flowchart LR
+    U[User] --> FE[Next.js Web App]
+    FE <-->|HTTPS / JSON| API[FastAPI API]
+    API --> AUTH[Auth and Gmail OAuth]
+    API --> INTEL[Email Intelligence Service]
+    API --> APPROVAL[Approval Service]
+    API --> TASKS[Tasks, Memory and Conversations]
+    AUTH --> ENC[Token Encryption]
+    INTEL --> GROQ[Groq API<br/>openai/gpt-oss-120b]
+    AUTH <-->|User-scoped OAuth| GMAIL[Google Gmail API]
+    APPROVAL --> GMAIL
+    API <--> DB[(SQLite / PostgreSQL)]
+    N8N[n8n Scheduler<br/>optional] -->|Authenticated trigger| API
+```
+
+### Trust boundaries and safety
+
+- Gmail access is performed by FastAPI using the individual user's OAuth connection.
+- OAuth tokens are encrypted at rest and are not sent to the frontend or n8n.
+- Email content and model output are treated as untrusted input.
+- Classification does not automatically delete, archive, label, or send messages.
+- A suggested draft is not authorization to send. The approval workflow and send action remain separate.
+- User ownership is enforced for email, draft, and approval operations.
+- Optional Olostep enrichment is user-initiated and disabled by default; it must not receive private email bodies or OAuth tokens.
+
+See [Architecture and sequence diagrams](docs/ARCHITECTURE.md) for component responsibilities, the approval lifecycle, and the scheduled n8n flow.
 
 ## Technology stack
 
-- **Frontend:** Next.js 14.2.15 (App Router, React 18), Tailwind CSS 3.4.14, Radix UI, Lucide icons, Sonner toasts, React Hook Form, Axios, TypeScript, Playwright (E2E).
-- **Backend:** FastAPI, SQLAlchemy 2.0 (async), Alembic migrations, Pydantic settings, PyJWT, passlib/bcrypt with SHA-256 pre-hashing, SlowAPI rate limiting, Google Auth / Google API Python client, httpx, cryptography (Fernet token encryption), Groq AI client.
-- **Optional enrichment:** Olostep (web search/scrape for email context; disabled by default, user-initiated only).
-- **Database:** SQLite (zero-setup local dev/tests) with an absolute path derived from the config location; PostgreSQL via asyncpg supported through `DATABASE_URL`.
-- **Scheduling/coordination:** n8n Cloud (scheduler only; does not access Gmail or store user tokens).
+| Layer | Technologies |
+|---|---|
+| Frontend | Next.js 14 App Router, React 18, TypeScript, Tailwind CSS 3, Radix UI, Lucide, Axios, React Hook Form, Sonner |
+| Backend | Python, FastAPI, SQLAlchemy 2 async, Pydantic Settings, Alembic, PyJWT, passlib/bcrypt, SlowAPI |
+| AI | Groq API; configured model: `openai/gpt-oss-120b` |
+| Gmail | Google OAuth 2.0, Google Gmail API, `google-auth`, `google-api-python-client` |
+| Persistence | SQLite for zero-setup local development and tests; PostgreSQL supported through `DATABASE_URL` |
+| Security | Fernet encryption for OAuth tokens, environment-based secrets, ownership checks, rate limiting |
+| Orchestration | Optional n8n Cloud scheduler/coordinator |
+| Testing | pytest, Playwright, TypeScript type checking, ESLint |
 
-## System requirements and prerequisites
+**Optional integration:** Olostep web research is available as an opt-in enrichment path. It is disabled by default and requires its own API key. It is not required to run the core application.
 
-- Python 3.11+ (backend)
-- Node.js and npm (frontend)
-- Git
-- Groq API key (AI features)
-- Google Cloud OAuth client credentials (Gmail)
-- An encryption key for stored Gmail OAuth tokens (Fernet)
+## Repository layout
 
-## Environment variable configuration
-
-Create `backend/.env` from `backend/.env.example`. All values below are placeholders — replace them with your own values and never commit real secrets.
-
-```ini
-# Groq API
-GROQ_API_KEY=your_groq_api_key_here
-GROQ_MODEL=openai/gpt-oss-120b
-GROQ_TIMEOUT_SECONDS=30.0
-
-# Database (default SQLite is derived automatically; override for PostgreSQL)
-# DATABASE_URL=postgresql+asyncpg://postgres:password@localhost:5432/chief_of_staff
-DB_ECHO=false
-
-# Server
-HOST=0.0.0.0
-PORT=8000
-ENVIRONMENT=development
-LOG_LEVEL=info
-
-# Security — generate a strong key in production: openssl rand -hex 32
-SECRET_KEY=change-me-in-production
-ACCESS_TOKEN_EXPIRE_MINUTES=1440
-
-# CORS
-FRONTEND_URL=http://localhost:3000
-
-# Google OAuth 2.0
-GOOGLE_CLIENT_ID=your_google_client_id
-GOOGLE_CLIENT_SECRET=your_google_client_secret
-GOOGLE_REDIRECT_URI=http://localhost:8000/api/v1/auth/gmail/callback
-# Fernet key (43-char URL-safe base64) to encrypt Gmail OAuth tokens at rest:
-# python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-GOOGLE_TOKEN_ENCRYPTION_KEY=your_43_char_urlsafe_base64_fernet_key_here
-
-# Rate limiting (SlowAPI format)
-RATELIMIT_ENABLED=true
-RATELIMIT_REGISTER=10/minute
-RATELIMIT_LOGIN=20/minute
-RATELIMIT_AI_CHAT=30/minute
-RATELIMIT_AGENT_CHAT=15/minute
-RATELIMIT_GMAIL=20/minute
-TRUST_PROXY_HEADERS=false
-
-# Testing — set TESTING=1 to force permissive rate limits for the test suite
-# TESTING=1
-
-# n8n (disabled by default; never commit real credentials)
-N8N_ENABLED=false
-N8N_BASE_URL=
-N8N_WEBHOOK_AUTH_HEADER=Authorization
-N8N_WEBHOOK_AUTH_VALUE=
-N8N_REQUEST_TIMEOUT_SECONDS=30
-N8N_MAX_RESPONSE_BYTES=1048576
-N8N_WORKFLOWS_JSON={}
+```text
+.
+├── backend/
+│   ├── app/
+│   │   ├── api/v1/          # FastAPI route modules
+│   │   ├── core/            # Settings, database, security and rate limits
+│   │   ├── models/          # SQLAlchemy models
+│   │   ├── schemas/         # Pydantic request/response schemas
+│   │   └── services/        # Gmail, AI, approval, task and memory services
+│   ├── alembic/             # Database migrations
+│   ├── tests/               # pytest suite
+│   ├── .env.example         # Safe environment template
+│   └── requirements.txt
+├── frontend/
+│   ├── src/app/             # Next.js App Router pages
+│   ├── src/components/      # Shared UI components
+│   ├── src/lib/             # API client, auth and utilities
+│   ├── tests/e2e/           # Playwright end-to-end tests
+│   └── package.json
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── EMAIL_INTELLIGENCE_PRODUCT_CHARTER.md
+│   ├── N8N_INTEGRATION.md
+│   ├── N8N_EMAIL_SETUP_GUIDE.md
+│   └── PROJECT_STATUS_AND_ROADMAP.md
+├── .gitignore
+├── LICENSE
+└── README.md
 ```
 
-Keep `.env`, OAuth secrets, API keys, encryption keys, and database credentials out of Git (see `.gitignore`).
+## Prerequisites
 
-## Backend setup
+- Python 3.11 or newer
+- Node.js and npm
+- Git
+- A Groq API key for AI features
+- Google Cloud OAuth 2.0 credentials for Gmail connection
+- A Fernet key for encrypting Gmail OAuth tokens
+
+## Quick start
+
+Run the backend and frontend in two separate terminals.
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/alchemist-sourav/ai-chief-of-staff.git
+cd ai-chief-of-staff
+```
+
+### 2. Configure and start the backend
 
 ```bash
 cd backend
 python -m venv .venv
-# Windows PowerShell: .\.venv\Scripts\Activate.ps1
-# Linux/macOS: source .venv/bin/activate
+
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+
+# Linux / macOS
+source .venv/bin/activate
+
 pip install -r requirements.txt
-# Copy .env.example to .env and fill in placeholders
-# Apply database migrations
+```
+
+Create your local environment file:
+
+- Windows PowerShell: `Copy-Item .env.example .env`
+- Linux / macOS: `cp .env.example .env`
+
+Edit `backend/.env` and provide your own values. At minimum, configure `GROQ_API_KEY` for AI features. Gmail connection additionally requires the Google OAuth values and token-encryption key described below.
+
+Apply migrations and run the API:
+
+```bash
 alembic upgrade head
-# Start the API
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-The API serves on `http://localhost:8000`. Versioned routes live under `/api/v1/`.
+Backend API: [http://localhost:8000](http://localhost:8000)  
+Interactive API documentation: [http://localhost:8000/docs](http://localhost:8000/docs)
 
-## Frontend setup
+### 3. Start the frontend
+
+In a second terminal, from the repository root:
 
 ```bash
 cd frontend
 npm install
-# Start the Next.js dev server (single-server workflow with port guard)
 npm run dev
 ```
 
-The app serves on `http://localhost:3000`. Available scripts:
+Frontend: [http://localhost:3000](http://localhost:3000)
 
-| Script | Purpose |
-|--------|---------|
-| `npm run dev` | Start the dev server via `scripts/dev.js` (port guard, one server at a time) |
-| `npm run dev:clean` | Remove `.next` before starting the dev server |
-| `npm run build` | Production Next.js build |
-| `npm run start` | Start the production server |
-| `npm run typecheck` | TypeScript type checking (`tsc --noEmit`) |
-| `npm run lint` | ESLint |
-| `npx playwright test` | End-to-end tests |
+If your backend is not running at the default local URL, configure the frontend API base URL using the variable expected by `frontend/src/lib/api.ts`.
 
-## Database setup and migrations
+## Environment configuration
 
-Migrations are managed with Alembic (`backend/alembic/`). The default local database is an SQLite file at `backend/chief_of_staff.db` (absolute path, resolved from the config location so the database is found regardless of working directory). Override with `DATABASE_URL` for PostgreSQL or other databases.
+Copy `backend/.env.example` to `backend/.env`. The example file documents the available settings. Important values:
+
+| Variable | Purpose |
+|---|---|
+| `GROQ_API_KEY` | Groq API key for model requests |
+| `GROQ_MODEL` | Model identifier; default is `openai/gpt-oss-120b` |
+| `SECRET_KEY` | Strong random key for application security/JWT signing |
+| `GOOGLE_CLIENT_ID` | Google OAuth client ID |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth client secret |
+| `GOOGLE_REDIRECT_URI` | Must match the redirect URI registered in Google Cloud |
+| `GOOGLE_TOKEN_ENCRYPTION_KEY` | Fernet key used to encrypt Gmail OAuth tokens |
+| `DATABASE_URL` | Optional database override; SQLite is the local default |
+| `N8N_ENABLED` | Enables optional n8n workflow integration |
+| `N8N_SERVICE_API_KEY` | Service-to-service key for scheduled Gmail analysis |
+| `OLOSTEP_ENABLED` / `OLOSTEP_API_KEY` | Optional, user-initiated enrichment configuration |
+
+Generate a Fernet key:
 
 ```bash
-cd backend
-# Apply all pending migrations
-alembic upgrade head
-# Inspect current migration state
-alembic current
-# Show migration history
-alembic history
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-Do not delete existing user data. Back up `chief_of_staff.db` before destructive operations.
+Generate a strong application secret:
 
-## Gmail OAuth setup
+```bash
+openssl rand -hex 32
+```
 
-1. Create a Google Cloud project and configure the OAuth consent screen.
-2. Create OAuth 2.0 Client ID credentials (Web application).
-3. Add the redirect URI `http://localhost:8000/api/v1/auth/gmail/callback` (adjust for your deployment).
-4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `backend/.env`.
-5. Generate and set `GOOGLE_TOKEN_ENCRYPTION_KEY` (Fernet key) to encrypt stored OAuth tokens.
-6. Users connect Gmail through the app's Gmail connection flow; tokens are stored encrypted per-user.
+**Never commit `.env` files, OAuth secrets, API keys, encryption keys, or database credentials.** The repository's `.gitignore` excludes local environment files and generated artifacts.
 
-Scopes used: `gmail.readonly` and `gmail.send`.
+## Configure Gmail OAuth
 
-## n8n integration and configuration
+1. Create a project in [Google Cloud Console](https://console.cloud.google.com/).
+2. Enable the Gmail API.
+3. Configure the OAuth consent screen and create an OAuth 2.0 Client ID for a Web application.
+4. Add the redirect URI matching `GOOGLE_REDIRECT_URI` (local default: `http://localhost:8000/api/v1/auth/gmail/callback`).
+5. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_TOKEN_ENCRYPTION_KEY` in `backend/.env`.
+6. Start the application and connect Gmail through the app's Gmail connection flow.
 
-n8n Cloud is the scheduler/coordinator only. It calls an authenticated FastAPI endpoint; it never accesses Gmail, stores user OAuth tokens, classifies, drafts, sends, or bypasses approvals. The backend selects eligible users itself — n8n must not submit arbitrary user IDs.
+The backend's Gmail integration uses the `gmail.readonly` and `gmail.send` scopes. A user must grant the requested permissions. Sending remains behind the explicit approval workflow.
 
-See `docs/N8N_INTEGRATION.md` and `docs/N8N_EMAIL_SETUP_GUIDE.md` for the workflow contract, endpoint/auth details, incremental-sync requirements, and migration guidance from the legacy shared-Gmail-credential workflow.
+## n8n scheduled orchestration (optional)
 
-Key invariants:
-- n8n triggers a sync run; it does not choose users in the request body.
-- FastAPI selects users with Gmail connected and automatic analysis enabled.
-- Each user's mail is fetched through their own encrypted OAuth credentials.
-- No Gmail node or shared Gmail credential is used for the triage flow.
-- Suggested replies are drafts; sending requires explicit `ApprovalService` approval through the same user's Gmail.
+n8n is designed to trigger scheduled backend processing; it is not the Gmail client and does not send email. FastAPI selects eligible users and performs per-user Gmail synchronization and analysis.
 
-## Olostep email context enrichment (optional)
+A scheduler workflow definition and setup guide are included, but **a committed workflow JSON does not mean a live n8n Cloud workflow is configured or active**. Configure the actual backend URL and service credential in your n8n instance, then verify a safe end-to-end run before activation.
 
-Olostep provides optional, user-initiated web research for email topics. It is **disabled by default** and must be explicitly enabled with `OLOSTEP_ENABLED=true` plus a valid `OLOSTEP_API_KEY`.
+- [n8n architecture and contract](docs/N8N_INTEGRATION.md)
+- [n8n setup guide](docs/N8N_EMAIL_SETUP_GUIDE.md)
+- [Scheduler workflow JSON](docs/N8N_GMAIL_INTELLIGENCE_SCHEDULER.json)
 
-Key invariants:
-- Enrichment is **never automatic** — it runs only when the user explicitly clicks "Enrich with Web" on an email.
-- Only the email topic/subject and an optional user-approved URL are sent to Olostep. **Private email bodies and OAuth tokens are never sent.**
-- Links are never scraped automatically from Spam or Suspicious emails.
-- All scraped URLs are validated server-side to block private, loopback, link-local, and internal-network destinations (SSRF protection). Redirects are followed only to public https/http destinations.
-- Scraped content is size-bounded and treated as untrusted input; source titles/URLs are kept separate from the original email content.
-- The feature degrades gracefully (returns unavailable) when the API key is missing or the service is unreachable.
+## Tests and quality checks
 
-API routes (authenticated):
-- `GET /api/v1/olostep/status` — enrichment configuration status (no secrets exposed).
-- `POST /api/v1/olostep/enrich` — search a topic and optionally scrape a user-approved URL; returns summary, facts, and sources.
-- `POST /api/v1/olostep/validate-url` — SSRF-safety check for a candidate URL (no network call).
-
-See `backend/.env.example` for the Olostep environment variables.
-
-## Testing
-
-Backend tests (pytest) run against an isolated in-memory SQLite database:
+### Backend
 
 ```bash
 cd backend
-# Ensure .env is present (TESTING=1 forces permissive rate limits)
+# Activate the virtual environment first
 pytest -q
 ```
 
-Frontend checks:
+### Frontend
 
 ```bash
 cd frontend
@@ -223,112 +256,25 @@ npm run build
 npx playwright test
 ```
 
-Mocked tests do not prove live Google OAuth, Gmail delivery, or live n8n Cloud operation. Report unit, integration, and live verification separately.
+Tests that mock Google or other external APIs do not establish that live OAuth, real Gmail delivery, n8n Cloud, or Olostep services have been configured. Record mocked tests and live integration checks separately.
 
-## API documentation
+## Documentation
 
-Versioned API routes are mounted under `/api/v1/` (see `backend/app/api/v1/`). Key areas:
+| Document | What reviewers can learn |
+|---|---|
+| [Architecture diagrams](docs/ARCHITECTURE.md) | Components, data flow, approval lifecycle, and scheduler boundary |
+| [Product charter](docs/EMAIL_INTELLIGENCE_PRODUCT_CHARTER.md) | Product requirements, safety invariants, and MVP acceptance criteria |
+| [n8n integration](docs/N8N_INTEGRATION.md) | Scheduler responsibilities, API contract, security boundaries, migration notes |
+| [n8n setup guide](docs/N8N_EMAIL_SETUP_GUIDE.md) | How to configure the optional scheduled workflow |
+| [Project roadmap](docs/PROJECT_STATUS_AND_ROADMAP.md) | Feature evidence requirements, priorities, and deferred work |
 
-- `GET /api/health` — health check
-- `POST /api/ai/test` — AI completion smoke test
-- `POST /api/v1/auth/*` — registration, login, token refresh
-- `GET /api/v1/auth/gmail/*` — Gmail OAuth connect/callback/status
-- `GET /api/v1/gmail/emails` — recent Gmail messages
-- `GET /api/v1/gmail/synced-emails` — persisted emails with classifications
-- `GET /api/v1/gmail/emails/{email_id}` — full email content
-- `POST /api/v1/gmail/analyze-scheduled` — n8n-triggered scheduled sync + analysis (service-authenticated)
-- `GET /api/v1/tasks`, `GET /api/v1/memory`, `GET /api/v1/approvals` — tasks, memory, approvals
+## Current limitations and verification boundaries
 
-FastAPI auto-generates OpenAPI docs at `/docs` and `/openapi.json` when the server is running.
-
-Rate limiting is enforced per endpoint via SlowAPI; limits are environment-aware (permissive in `TESTING=1`, restrictive in production).
-
-## Security and privacy considerations
-
-- Per-user OAuth tokens are encrypted at rest (Fernet) and never sent to n8n or the frontend.
-- No shared n8n Gmail credential is used for inbox retrieval or sending.
-- Email content and LLM output cannot authorize tools, reveal secrets, or trigger external actions; prompt-injection patterns are stripped before model input.
-- Classification does not trigger automatic delete/archive/label/send side effects.
-- Spam and suspicious messages do not receive automatic replies.
-- Email HTML is rendered safely; scripts and untrusted remote content are not executed by default.
-- Per-user ownership is enforced for email, draft, sync, and approval APIs.
-- Sensitive headers are redacted on the debug endpoint (development only).
-- Tokens and unnecessary email bodies are not logged.
-
-See `docs/EMAIL_INTELLIGENCE_PRODUCT_CHARTER.md` for the full security invariants and responsibility boundaries.
-
-## Project structure
-
-```
-ai-chief-of-staff/
-├── README.md                      # This file (primary entry point)
-├── FINAL_AUDIT_SUMMARY.md         # Historical audit snapshot
-├── docs/                          # Maintained documentation
-│   ├── EMAIL_INTELLIGENCE_PRODUCT_CHARTER.md   # Authoritative product source of truth
-│   ├── N8N_INTEGRATION.md         # n8n scheduler/coordinator contract
-│   ├── N8N_EMAIL_SETUP_GUIDE.md   # n8n Cloud setup and legacy-workflow migration
-│   ├── PROJECT_STATUS_AND_ROADMAP.md # Feature evidence and MVP roadmap
-│   └── PHASE_10_VALIDATION_REPORT.md # Historical n8n validation evidence
-├── backend/                       # FastAPI application
-│   ├── app/
-│   │   ├── api/v1/                # Versioned HTTP routes
-│   │   ├── core/                  # config, database, security, limiter
-│   │   ├── models/                # SQLAlchemy models
-│   │   ├── schemas/               # Pydantic schemas
-│   │   └── services/              # Gmail, AI, approval, task, memory, n8n services
-│   ├── alembic/                   # Database migrations
-│   ├── tests/                     # pytest suite
-│   ├── .env.example               # Environment variable template
-│   └── requirements.txt
-├── frontend/                      # Next.js application
-│   ├── src/app/                   # App Router pages and layouts
-│   ├── src/components/            # Shared UI components
-│   ├── src/lib/                   # auth, api, utils
-│   ├── scripts/dev.js             # Single-server dev launcher with port guard
-│   ├── tests/e2e/                 # Playwright end-to-end tests
-│   ├── tailwind.config.ts
-│   ├── postcss.config.js
-│   └── package.json
-├── .gitignore
-├── LICENSE
-└── run_tests.cmd
-```
-
-## Roadmap
-
-The core email triage vertical slice is the priority. See `docs/PROJECT_STATUS_AND_ROADMAP.md` for the feature-evidence matrix, P0 roadmap, and deferred items.
-
-## Release status and known limitations
-
-**Verified (current branch, fresh test run):**
-- Backend pytest suite: 365 total tests. Every test passes when run individually or within its own test file. Running the full suite in default order (`pytest -q`) reports 244 passed / 121 failed due to pre-existing cross-module test isolation pollution (a shared `get_settings()` lru_cache is polluted by tests that monkeypatch env vars) in `test_gmail_oauth.py` and `test_gmail_sync.py` — these are test-infrastructure issues, not functional defects; all 121 affected tests pass in isolation. Core workflow regression tests (draft approval→send, message ID persistence, duplicate-send prevention, `EXECUTING` recovery, Olostep) all pass.
-- Frontend typecheck, lint, and production build: all pass.
-- Gmail Intelligence Playwright regression tests: all pass (45 passed, 0 failed — API routes mocked; frontend behavior verified).
-- Approval→send lifecycle verified end-to-end via backend regression tests: generate draft → approve (payload hash covers edited content) → send → Gmail message ID recorded on the draft → duplicate send blocked (409).
-- Stuck `EXECUTING` recovery verified: no durable delivery evidence → `FAILED` (never retried); persisted `message_id` → `EXECUTED` (no resend); repeated recovery attempts are safe.
-- User isolation and OAuth token encryption (Fernet) enforced; token refresh failures surface as actionable errors.
-- Olostep enrichment verified: URL validation/SSRF protection, disabled-state graceful degradation, search/scrape success/failure, and enrich endpoint (32 backend tests).
-
-**Not live-verified (mocked only; do not claim live operation):**
-- Live Google OAuth consent and Gmail message delivery (no real emails are sent in automated tests).
-- Live n8n Cloud execution (n8n is scheduler/coordinator only; workflows are unpublished by default).
-
-Deferred until the core flow works: Gmail Pub/Sub push notifications, advanced autonomous email actions, automatic archive/delete/label behavior, calendar integration.
-
-P0 (core email slice): per-user Gmail OAuth, incremental sync, four-way AI classification, independent Needs Reply detection, summaries/actions/deadlines, suggested reply drafts, explicit approval-gated send via the user's own Gmail, n8n scheduled orchestration calling FastAPI.
-
-
-## Contributing guidelines
-
-1. Inspect the current branch and working tree before making changes; do not trust historical audit reports without re-verifying source and test output.
-2. Preserve existing uncommitted work; do not overwrite or delete user changes.
-3. Reuse existing components (OAuth, `GmailService`, AI, models, `ApprovalService`, n8n) where possible; do not introduce unnecessary dependencies or rewrite working modules.
-4. Add a regression test for every bug fix or behavior change.
-5. Run the backend test suite, frontend typecheck/lint/build, and E2E tests before requesting review.
-6. Never commit `.env`, OAuth secrets, API keys, encryption keys, or real credentials.
-7. Do not publish n8n workflows or trigger real email sending without explicit approval.
-8. Do not force-push or rewrite shared history.
+- Live Google OAuth consent and real Gmail delivery must be verified with a real test account; mocked tests are not proof of live operation.
+- Live n8n Cloud execution depends on operator-side configuration and must be checked in the n8n instance.
+- Olostep is optional, disabled by default, and requires a valid API key for live use.
+- Gmail Pub/Sub push notifications, automatic archive/delete/label actions, and calendar integration are outside the current MVP scope.
 
 ## License
 
-See `LICENSE` for licensing information.
+See [LICENSE](LICENSE).
