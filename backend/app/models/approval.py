@@ -56,3 +56,6 @@ class ApprovalRequest(Base, TimestampMixin):
 
     # Relationship to user
     user: Mapped["User"] = relationship("User", back_populates="approval_requests")
+    draft: Mapped[Optional["EmailDraft"]] = relationship(
+        "EmailDraft", back_populates="approval", uselist=False
+    )

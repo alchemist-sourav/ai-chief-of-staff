@@ -14,6 +14,10 @@ class ApprovalRequestCreate(BaseModel):
 class ApprovalDecisionRequest(BaseModel):
     """Schema for submitting an approval decision (approve or reject)."""
     comment: Optional[str] = Field(None, max_length=1000, description="Optional user review notes")
+    recipient: Optional[str] = Field(None, description="Override recipient for email draft/send actions")
+    subject: Optional[str] = Field(None, description="Override subject for email draft/send actions")
+    body: Optional[str] = Field(None, description="Override body for email draft/send actions")
+    body_html: Optional[str] = Field(None, description="Override HTML body for email draft/send actions")
 
 
 class ApprovalRequestRead(BaseModel):

@@ -11,6 +11,16 @@ import type {
   AutomationHistoryResponse,
   GenerateProposalRequest,
   GenerateProposalResponse,
+  EmailSummary,
+  EmailFull,
+  EmailClassification,
+  SyncedEmail,
+  EmailDraft,
+  SyncStatus,
+  SyncResult,
+  OlostepEnrichResult,
+  OlostepStatusResponse,
+  OlostepValidateUrlResponse,
 } from '@/types/api';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
@@ -283,6 +293,111 @@ class ApiClient {
       body,
       body_html,
     });
+    return response.data;
+  }
+
+  // ============================================================================
+  // Gmail Intelligence API Methods
+  // ============================================================================
+
+  async getEmails(params?: { max_results?: number; query?: string }): Promise<EmailSummary[]> {
+    const response = await this.client.get<EmailSummary[]>('/gmail/emails', { params });
+    return response.data;
+  }
+
+  async getEmail(emailId: string): Promise<EmailFull> {
+    const response = await this.client.get<EmailFull>(`/gmail/emails/${emailId}`);
+    return response.data;
+  }
+
+  async getSyncedEmails(params?: { limit?: number }): Promise<SyncedEmail[]> {
+    const response = await this.client.get<SyncedEmail[]>('/gmail/synced-emails', { params });
+    return response.data;
+  }
+
+  async getClassifications(): Promise<Record<string, EmailClassification>> {
+    const response = await this.client.get<Record<string, EmailClassification>>('/gmail/classifications');
+    return response.data;
+  }
+
+  async getSyncStatus(): Promise<SyncStatus> {
+    const response = await this.client.get<SyncStatus>('/gmail/sync-status');
+    return response.data;
+  }
+
+  async triggerSync(): Promise<SyncResult> {
+    const response = await this.client.post<SyncResult>('/gmail/sync');
+    return response.data;
+  }
+
+  async analyzeScheduled(): Promise<any> {
+    const response = await this.client.post('/gmail/analyze-scheduled');
+    return response.data;
+  }
+
+  async generateDraft(emailId: string): Promise<EmailDraft> {
+    const response = await this.client.post<{
+      draft_id: string;
+      approval_id: string;
+      recipient: string;
+      subject: string;
+      body: string;
+      body_html?: string;
+      thread_id?: string;
+      email_id?: string;
+      status: string;
+    }>(`/gmail/emails/${emailId}/draft`);
+    const d = response.data;
+    return {
+      id: d.draft_id,
+      user_id: "",
+      email_id: d.email_id,
+      thread_id: d.thread_id,
+      recipient: d.recipient,
+      subject: d.subject,
+      body: d.body,
+      body_html: d.body_html || undefined,
+      approval_id: d.approval_id,
+      status: d.status as EmailDraft["status"],
+      created_at: "",
+      updated_at: "",
+    };
+  }
+
+  async approveDraft(draftId: string, decision?: { recipient?: string; subject?: string; body?: string; body_html?: string | null; comment?: string }): Promise<any> {
+    const response = await this.client.post(`/approvals/${draftId}/approve`, decision);
+    return response.data;
+  }
+
+  async sendDraft(draftId: string): Promise<any> {
+    const response = await this.client.post(`/gmail/drafts/${draftId}/send`);
+    return response.data;
+  }
+
+  // ============================================================================
+  // Olostep Email Context Enrichment API Methods
+  // ============================================================================
+
+  async olostepStatus(): Promise<OlostepStatusResponse> {
+    const response = await this.client.get<OlostepStatusResponse>('/olostep/status');
+    return response.data;
+  }
+
+  async olostepEnrich(topic: string, approvedUrl?: string | null): Promise<OlostepEnrichResult> {
+    const response = await this.client.post<OlostepEnrichResult>(
+      '/olostep/enrich',
+      undefined,
+      { params: { topic, ...(approvedUrl ? { approved_url: approvedUrl } : {}) } },
+    );
+    return response.data;
+  }
+
+  async olostepValidateUrl(url: string): Promise<OlostepValidateUrlResponse> {
+    const response = await this.client.post<OlostepValidateUrlResponse>(
+      '/olostep/validate-url',
+      undefined,
+      { params: { url } },
+    );
     return response.data;
   }
 }

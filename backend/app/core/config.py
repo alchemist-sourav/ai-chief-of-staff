@@ -93,9 +93,21 @@ class Settings(BaseSettings):
     N8N_BASE_URL: str = ""
     N8N_WEBHOOK_AUTH_HEADER: str = "Authorization"
     N8N_WEBHOOK_AUTH_VALUE: str = ""
+    N8N_SERVICE_API_KEY: str = ""
     N8N_REQUEST_TIMEOUT_SECONDS: float = 30.0
     N8N_MAX_RESPONSE_BYTES: int = 1048576  # 1 MiB
     N8N_WORKFLOWS_JSON: str = "{}"
+
+    # Olostep Email Context Enrichment (optional)
+    # Used only for explicit, user-initiated web research about an email topic.
+    # Never called automatically and never sent private email bodies or tokens.
+    OLOSTEP_ENABLED: bool = False
+    OLOSTEP_API_KEY: str = ""
+    OLOSTEP_BASE_URL: str = "https://api.olostep.com"
+    OLOSTEP_REQUEST_TIMEOUT_SECONDS: float = 30.0
+    OLOSTEP_MAX_RESPONSE_BYTES: int = 1048576  # 1 MiB
+    OLOSTEP_MAX_RETRIES: int = 2
+    OLOSTEP_RETRY_BACKOFF_SECONDS: float = 1.0
 
     # CORS
     FRONTEND_URL: str = "http://localhost:3000"

@@ -315,3 +315,125 @@ export interface GenerateProposalResponse {
   human_readable_summary: string;
   payload_hash: string;
 }
+
+// ============================================================================
+// Gmail Intelligence Types
+// ============================================================================
+
+export type EmailCategory = 'important' | 'normal' | 'spam' | 'suspicious';
+
+export interface EmailClassification {
+  category: EmailCategory;
+  confidence: number;
+  reason: string;
+  summary: string;
+  action_items: string[];
+  deadlines: { description: string; date: string }[];
+  suggested_action: string;
+  reply_required: boolean;
+}
+
+export interface EmailSummary {
+  id: string;
+  thread_id: string;
+  subject: string;
+  sender: string;
+  recipient: string;
+  date: string;
+  snippet: string;
+  labels: string[];
+  importance: string;
+}
+
+export interface EmailFull {
+  id: string;
+  thread_id: string;
+  subject: string;
+  sender: string;
+  recipient: string;
+  cc?: string;
+  date: string;
+  date_raw?: string;
+  body: string;
+  body_html?: string;
+  labels: string[];
+  snippet: string;
+}
+
+export interface SyncedEmail {
+  id: string;
+  thread_id?: string | null;
+  subject?: string | null;
+  sender?: string | null;
+  recipient?: string | null;
+  date?: string | null;
+  snippet?: string | null;
+  labels: string[];
+  importance: string;
+  classification?: EmailClassification | null;
+}
+
+export interface EmailDraft {
+  id: string;
+  user_id: string;
+  email_id?: string;
+  thread_id?: string;
+  recipient: string;
+  subject: string;
+  body: string;
+  body_html?: string;
+  approval_id?: string;
+  status: 'draft' | 'approved' | 'sent' | 'failed';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SyncStatus {
+  status: 'syncing' | 'completed' | 'partial' | 'error' | 'no_changes';
+  last_history_id: string | null;
+  last_sync_at: string | null;
+  last_sync_status: string | null;
+  last_sync_error: string | null;
+  emails_processed: number;
+}
+
+export interface SyncResult {
+  status: 'completed' | 'partial' | 'error' | 'no_changes';
+  new_emails: number;
+  errors: number;
+  last_history_id: string | null;
+  message?: string;
+}
+
+// ============================================================================
+// Olostep Email Context Enrichment Types
+// ============================================================================
+
+export interface OlostepSource {
+  title: string;
+  url: string;
+}
+
+export interface OlostepEnrichResult {
+  enabled: boolean;
+  available: boolean;
+  summary: string;
+  facts: string[];
+  sources: OlostepSource[];
+  retrieval_status: 'not_attempted' | 'ok' | 'partial' | 'failed' | 'unavailable';
+  error?: string;
+  raw?: Record<string, unknown>;
+}
+
+export interface OlostepStatusResponse {
+  enabled: boolean;
+  available: boolean;
+  configured: boolean;
+  base_url_configured: boolean;
+}
+
+export interface OlostepValidateUrlResponse {
+  allowed: boolean;
+  normalized_url?: string;
+  reason?: string;
+}

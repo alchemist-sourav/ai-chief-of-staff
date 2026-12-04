@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Set
 from sqlalchemy import select, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonical_payload_hash
 from app.models.task import Task
@@ -20,6 +19,7 @@ ALLOWED_ACTION_TYPES: Set[str] = {
     "DELETE_TASK",
     "PROPOSE_EXTERNAL_ACTION",
     "SEND_EMAIL",
+    "DRAFT_EMAIL",
     "SCHEDULE_EVENT",
     "EXTERNAL_API_CALL",
     "TRIGGER_N8N_WORKFLOW",
@@ -228,6 +228,8 @@ class ApprovalService:
                 result = await ApprovalService._handle_delete_task(session, user_id, approval)
             elif approval.action_type == "SEND_EMAIL":
                 result = await ApprovalService._handle_send_email(session, user_id, approval)
+            elif approval.action_type == "DRAFT_EMAIL":
+                result = await ApprovalService._handle_create_draft(session, user_id, approval)
             elif approval.action_type == "TRIGGER_N8N_WORKFLOW":
                 result = await ApprovalService._handle_trigger_n8n_workflow(session, user_id, approval)
             elif approval.action_type in ["PROPOSE_EXTERNAL_ACTION", "SCHEDULE_EVENT", "EXTERNAL_API_CALL"]:
@@ -368,6 +370,106 @@ class ApprovalService:
             # which will transition the approval to FAILED state
             logger.error(f"Failed to send email for approval {approval.id}: {e}")
             raise
+
+    @staticmethod
+    async def _handle_create_draft(
+        session: AsyncSession,
+        user_id: str,
+        approval: ApprovalRequest,
+    ) -> Dict[str, Any]:
+        """Guarded handler for DRAFT_EMAIL.
+        
+        Creates an email draft for user review. The actual sending is deferred
+        until the user explicitly approves the draft through a separate SEND_EMAIL
+        approval request. This handler finalizes the draft and links it to the
+        approval record.
+        """
+        proposed_payload = approval.proposed_payload or {}
+        parameters = proposed_payload.get("parameters")
+        if not isinstance(parameters, dict):
+            parameters = proposed_payload
+
+        # Extract draft details from payload
+        recipient = parameters.get("recipient") or parameters.get("to")
+        subject = parameters.get("subject")
+        body = parameters.get("body")
+        body_html = parameters.get("body_html")
+        thread_id = parameters.get("thread_id")
+        email_id = parameters.get("email_id")
+
+        if not recipient:
+            raise ValueError("Draft payload missing required 'recipient'.")
+        if not subject:
+            raise ValueError("Draft payload missing required 'subject'.")
+        if not body:
+            raise ValueError("Draft payload missing required 'body'.")
+
+        # Basic email validation
+        if "@" not in recipient or "." not in recipient.split("@")[-1]:
+            raise ValueError(f"Invalid recipient email address: {recipient}")
+        if not subject.strip():
+            raise ValueError("Email subject cannot be empty.")
+        if not body.strip():
+            raise ValueError("Email body cannot be empty.")
+
+        from sqlalchemy import or_, select
+
+        from app.models.email import Email, EmailDraft
+
+        draft = (
+            await session.execute(
+                select(EmailDraft).where(
+                    or_(
+                        EmailDraft.approval_id == approval.id,
+                        EmailDraft.id == approval.id,
+                    )
+                )
+            )
+        ).scalars().first()
+
+        if draft and draft.user_id != user_id:
+            raise ValueError("Draft does not belong to this user.")
+
+        if draft is None:
+            draft = EmailDraft(
+                user_id=user_id,
+                approval_id=approval.id,
+                recipient=recipient,
+                subject=subject,
+                body=body,
+                body_html=body_html,
+                thread_id=thread_id,
+                status="approved",
+            )
+            session.add(draft)
+        else:
+            draft.recipient = recipient
+            draft.subject = subject
+            draft.body = body
+            draft.body_html = body_html
+            if thread_id is not None:
+                draft.thread_id = thread_id
+            draft.status = "approved"
+            draft.approval_id = approval.id
+
+        if email_id:
+            source_email = await session.get(Email, email_id)
+            if not source_email or source_email.user_id != user_id:
+                raise ValueError("Associated email not found or does not belong to you.")
+            draft.email_id = email_id
+
+        await session.commit()
+        await session.refresh(draft)
+
+        logger.info(f"Email draft {draft.id} approved for approval {approval.id}")
+
+        return {
+            "draft_created": True,
+            "draft_id": draft.id,
+            "recipient": recipient,
+            "subject": subject,
+            "message": "Email draft approved and ready for sending. Use the send approval to send it.",
+        }
 
     @staticmethod
     async def _handle_trigger_n8n_workflow(

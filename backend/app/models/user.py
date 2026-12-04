@@ -35,3 +35,15 @@ class User(Base, TimestampMixin):
     approval_requests: Mapped[List["ApprovalRequest"]] = relationship(
         "ApprovalRequest", back_populates="user", cascade="all, delete-orphan"
     )
+    emails: Mapped[List["Email"]] = relationship(
+        "Email", back_populates="user", cascade="all, delete-orphan"
+    )
+    email_classifications: Mapped[List["EmailClassification"]] = relationship(
+        "EmailClassification", back_populates="user", cascade="all, delete-orphan"
+    )
+    email_sync_state: Mapped[Optional["EmailSyncState"]] = relationship(
+        "EmailSyncState", back_populates="user", cascade="all, delete-orphan", uselist=False
+    )
+    email_drafts: Mapped[List["EmailDraft"]] = relationship(
+        "EmailDraft", back_populates="user", cascade="all, delete-orphan"
+    )

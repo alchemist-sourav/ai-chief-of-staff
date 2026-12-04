@@ -11,44 +11,17 @@ export function generateTestEmail(): string {
  * @param optionText - Text content of the option to select
  */
 export async function selectRadixOption(page: Page, triggerText: string, optionText: string) {
-  // Use evaluate to directly click the trigger, bypassing overlay interception entirely
-  // The overlay dismissal was causing issues with certain page contexts
-  const trigger = await page.$(`button:has-text("${triggerText}")`);
-  if (trigger) {
-    await page.evaluate((el: HTMLElement) => el.click(), trigger as any);
-  } else {
-    // Fallback: try button selector
-    const trigger2 = await page.$(`[role="button"]:has-text("${triggerText}")`);
-    if (trigger2) {
-      await page.evaluate((el: HTMLElement) => el.click(), trigger2 as any);
-    }
-  }
-  // Wait for the portal/content to appear and click the option
-  // Try multiple selector strategies for the option element
-  const optionSelectors = [
-    `[role="option"]:has-text("${optionText}")`,
-    `div[role="option"]:has-text("${optionText}")`,
-    `span:has-text("${optionText}")`,
-    `:has-text("${optionText}")`,
-  ];
-  let optionClicked = false;
-  for (const selector of optionSelectors) {
-    try {
-      await page.click(selector);
-      optionClicked = true;
-      break;
-    } catch {
-      continue;
-    }
-  }
-  if (!optionClicked) {
-    // Last resort: just click any element with the option text
-    const option = await page.$(`:has-text("${optionText}")`);
-    if (option) {
-      await page.evaluate((el: HTMLElement) => el.click(), option as any);
-    }
-  }
-  // Wait a moment for the selection to register
+  const trigger = page
+    .locator('[role="combobox"]')
+    .filter({ hasText: triggerText })
+    .first();
+  await expect(trigger).toBeVisible({ timeout: 5000 });
+  await trigger.click();
+
+  const option = page.getByRole('option', { name: optionText, exact: true }).first();
+  await expect(option).toBeVisible({ timeout: 5000 });
+  await option.click();
+
   await page.waitForTimeout(100);
 }
 
@@ -82,9 +55,11 @@ export async function registerUser(page: Page, email: string, password: string, 
 
   await page.click('button[type="submit"]');
 
-  // Wait for redirect to dashboard - wait for a dashboard element instead of URL
-  // (Next.js RSC params like _rsc=... can cause waitForURL to timeout)
-  await page.waitForSelector('h1:has-text("Overview"), h1:has-text("Dashboard")', { timeout: 15000 }).catch(() => null);
+  // Wait for the register page to be left before checking the destination.
+  // Waiting on the dashboard heading first can race with client-side redirects.
+  await page
+    .waitForURL((url) => !url.pathname.startsWith('/register'), { timeout: 30000 })
+    .catch(() => null);
 
   // Check for console errors
   if (consoleErrors.length > 0) {
@@ -151,7 +126,12 @@ export async function logoutUser(page: Page) {
  * @param title - Task title
  * @param description - Task description
  */
-export async function createTask(page: Page, title: string, description?: string) {
+export async function createTask(
+  page: Page,
+  title: string,
+  description?: string,
+  priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT'
+) {
   await page.goto('/tasks');
   // Wait for the page to load
   await page.waitForLoadState('domcontentloaded');
@@ -252,6 +232,11 @@ export async function createTask(page: Page, title: string, description?: string
   if (description) {
     await page.fill('textarea[id="description"]', description);
   }
+  if (priority) {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('combobox').first().click();
+    await page.getByRole('option', { name: priority, exact: true }).click();
+  }
   await page.click('button[type="submit"]:has-text("Create Task")');
   await expect(page.locator('text=' + title)).toBeVisible({ timeout: 10000 });
 
@@ -311,8 +296,11 @@ export async function createMemory(page: Page, category: string, key: string, va
   await page.click('button:has-text("Add Memory")');
   // Wait for dialog to open
   await page.waitForSelector('input[id="key"]', { timeout: 5000 });
-  // Use Radix Select interaction for category
-  await selectRadixOption(page, 'All Categories', category);
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('combobox').click();
+  await page
+    .getByRole('option', { name: category.replace('_', ' '), exact: true })
+    .click();
   await page.fill('input[id="key"]', key);
   await page.fill('textarea[id="value"]', value);
   await page.click('button[type="submit"]:has-text("Add Memory")');

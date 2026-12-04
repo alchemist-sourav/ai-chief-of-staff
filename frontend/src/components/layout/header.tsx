@@ -101,11 +101,13 @@ export function Header() {
         <div className="lg:hidden fixed inset-0 z-50 bg-background border-b border-border px-4 py-4">
           <nav className="flex flex-col space-y-2">
             {[
-              { name: 'Overview', href: '/dashboard' },
+              { name: 'Overview', href: '/' },
               { name: 'AI Assistant', href: '/chat' },
+              { name: 'Gmail Intelligence', href: '/gmail' },
               { name: 'Tasks', href: '/tasks' },
               { name: 'Memory', href: '/memory' },
               { name: 'Approvals', href: '/approvals' },
+              { name: 'Automations', href: '/automations' },
               { name: 'Settings', href: '/settings' },
             ].map((item) => (
               <Link

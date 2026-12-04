@@ -8,6 +8,7 @@ from app.api.v1.agent import router as agent_router
 from app.api.v1.approvals import router as approvals_router
 from app.api.v1.automations import router as automations_router
 from app.api.v1.gmail import router as gmail_router
+from app.api.v1.olostep import router as olostep_router
 from app.api.v1.auth import router as auth_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
@@ -22,3 +23,4 @@ api_v1_router.include_router(agent_router)
 api_v1_router.include_router(approvals_router)
 api_v1_router.include_router(automations_router)
 api_v1_router.include_router(gmail_router)
+api_v1_router.include_router(olostep_router)

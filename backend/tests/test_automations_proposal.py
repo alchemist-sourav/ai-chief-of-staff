@@ -1,5 +1,6 @@
 import json
 import pytest
+from unittest.mock import patch
 from app.core.config import get_settings
 
 
@@ -16,16 +17,16 @@ class TestAutomationsGenerateProposal:
                 "enabled": True,
             }
         })
-        monkeypatch.setattr(get_settings(), "N8N_WORKFLOWS_JSON", workflows_json)
-
-        response = await client.post(
-            "/api/v1/automations/generate-proposal",
-            json={
-                "workflow_id": "daily_email",
-                "natural_instruction": "Send daily_summary email to exec@example.com for today with tasks and deadlines",
-                "reason": "Daily executive briefing",
-            },
-        )
+        
+        with patch("app.api.v1.automations.settings.N8N_WORKFLOWS_JSON", workflows_json):
+            response = await client.post(
+                "/api/v1/automations/generate-proposal",
+                json={
+                    "workflow_id": "daily_email",
+                    "natural_instruction": "Send daily_summary email to exec@example.com for today with tasks and deadlines",
+                    "reason": "Daily executive briefing",
+                },
+            )
         assert response.status_code == 200
         data = response.json()
         assert data["workflow_id"] == "daily_email"
@@ -38,14 +39,14 @@ class TestAutomationsGenerateProposal:
 
     async def test_generate_proposal_invalid_workflow_returns_404(self, client, monkeypatch):
         """Unknown workflow_id returns 404."""
-        monkeypatch.setattr(get_settings(), "N8N_WORKFLOWS_JSON", "{}")
-        response = await client.post(
-            "/api/v1/automations/generate-proposal",
-            json={
-                "workflow_id": "nonexistent_workflow",
-                "natural_instruction": "Run nonexistent workflow",
-            },
-        )
+        with patch("app.api.v1.automations.settings.N8N_WORKFLOWS_JSON", "{}"):
+            response = await client.post(
+                "/api/v1/automations/generate-proposal",
+                json={
+                    "workflow_id": "nonexistent_workflow",
+                    "natural_instruction": "Run nonexistent workflow",
+                },
+            )
         assert response.status_code == 404
 
     async def test_generate_proposal_invalid_payload_returns_422(self, client):

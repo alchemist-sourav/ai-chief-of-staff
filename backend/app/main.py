@@ -16,6 +16,15 @@ logging.basicConfig(level=logging.INFO)
 
 settings = get_settings()
 
+# Diagnostic: log N8N_SERVICE_API_KEY status without exposing the secret
+n8n_key = getattr(settings, "N8N_SERVICE_API_KEY", "")
+if n8n_key:
+    import hashlib
+    fingerprint = hashlib.sha256(n8n_key.encode()).hexdigest()[:12]
+    logger.info("N8N_SERVICE_API_KEY loaded: present (len=%d, sha256_prefix=%s)", len(n8n_key), fingerprint)
+else:
+    logger.warning("N8N_SERVICE_API_KEY not configured - n8n scheduled sync will fail with 401")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

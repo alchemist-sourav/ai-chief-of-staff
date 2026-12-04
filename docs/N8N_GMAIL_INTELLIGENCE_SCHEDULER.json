@@ -1,0 +1,106 @@
+{
+  "name": "AI Chief of Staff — Gmail Intelligence Scheduler",
+  "nodes": [
+    {
+      "parameters": {
+        "rules": [
+          {
+            "mode": "everyMinute",
+            "value": 15,
+            "time": {
+              "hour": 0,
+              "minute": 0
+            }
+          }
+        ],
+        "timezone": "Asia/Kolkata"
+      },
+      "id": "schedule-trigger-1",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 4,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "baseUrl": "REPLACE_ME_WITH_FASTAPI_BASE_URL",
+        "requestId": "={{ $execution.id }}"
+      },
+      "id": "build-request-1",
+      "name": "Build Request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "requestMethod": "POST",
+        "url": "={{ $json.baseUrl }}/api/v1/gmail/analyze-scheduled",
+        "jsonParameters": false,
+        "options": {
+          "bodyContentType": "raw",
+          "timeout": 30000,
+          "retryOnFail": true,
+          "maxRetries": 3
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": [
+          {
+            "name": "X-Request-ID",
+            "value": "={{ $json.requestId }}"
+          }
+        ]
+      },
+      "id": "http-request-1",
+      "name": "Request Scheduled Sync",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [750, 300],
+      "credentials": {
+        "httpHeaderAuth": "ai-chief-of-staff-n8n-service-auth"
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Request": {
+      "main": [
+        [
+          {
+            "node": "Request Scheduled Sync",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionTimeout": 300000,
+    "errorWorkflow": null,
+    "dataErrorStrategy": "stop",
+    "successMessage": "Gmail Intelligence scheduled sync completed",
+    "timezone": "Asia/Kolkata"
+  },
+  "id": null,
+  "tags": [],
+  "versionId": null,
+  "meta": {
+    "instanceId": null,
+    "templateCredsSetupCompleted": null,
+    "templateCredsDescription": null
+  }
+}

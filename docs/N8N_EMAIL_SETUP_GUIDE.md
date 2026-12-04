@@ -44,18 +44,47 @@ Endpoint URL and authentication are placeholders until confirmed from backend so
 ## Legacy Send Email workflow
 The old workflow contains a Google Gmail Send Email node using an n8n-owned credential. Messages originate from that configured account, not each AI Chief of Staff user's account. Do not use it for personal inbox triage or sending. Keep it backed up and separate/disabled during migration; do not delete history or credentials until replacement testing and explicit cleanup approval.
 
-## Manual verification
-- [ ] Backup JSON exported.
-- [ ] Schedule trigger fires.
-- [ ] FastAPI rejects missing/invalid service authentication.
-- [ ] FastAPI selects eligible users itself.
-- [ ] A test user's new email is fetched and analyzed.
-- [ ] Repeated run does not duplicate email or analysis.
-- [ ] User data remains isolated.
-- [ ] Partial failure is reported accurately.
+## New scheduled workflow — AI Chief of Staff — Gmail Intelligence Scheduler
+
+The replacement workflow is exported at `docs/N8N_GMAIL_INTELLIGENCE_SCHEDULER.json`. It is shipped **inactive** (`active: false`) and must be imported and activated manually by an operator with n8n Cloud access.
+
+### Workflow summary
+1. **Schedule Trigger** — every 15 minutes, timezone `Asia/Kolkata`.
+2. **Build Request** (Set node) — builds `baseUrl` (operator-replaceable placeholder) and `requestId` (`{{ $execution.id }}`).
+3. **Request Scheduled Sync** (HTTP Request) — `POST` to `<baseUrl>/api/v1/gmail/analyze-scheduled`, authenticated via an n8n HTTP Header Auth credential, sends `X-Request-ID`, bounded retries (max 3), 30s request timeout, 5min execution timeout.
+
+### Security invariants
+- The workflow contains **no Gmail node, no Gmail Send node, and no Gmail OAuth credentials**.
+- It does **not** send emails or bypass user approval; the backend owns all Gmail access and the `ApprovalService` send gate.
+- No secrets are stored in the workflow JSON. The Bearer token (`N8N_SERVICE_API_KEY`) lives only in an n8n credential referenced by name (`ai-chief-of-staff-n8n-service-auth`).
+- `baseUrl` is a placeholder the operator must replace with the deployed FastAPI base URL (never `localhost` in production).
+
+### Credential to create in n8n (before importing)
+Create an n8n **HTTP Header Auth** credential named exactly `ai-chief-of-staff-n8n-service-auth`:
+- Header Name: `Authorization`
+- Header Value: `Bearer <N8N_SERVICE_API_KEY>` (the backend service key, set in backend `.env` as `N8N_SERVICE_API_KEY`)
+- Do **not** paste this key into workflow fields or exported JSON.
+
+### Manual import and activation instructions
+1. Back up the legacy `N8N_EMAIL_WORKFLOW.json` from n8n Cloud; preserve its execution history. Do not activate the legacy workflow.
+2. In n8n Cloud, go to Workflows → Import → select `docs/N8N_GMAIL_INTELLIGENCE_SCHEDULER.json`.
+3. In the imported workflow, open the **Build Request** node and replace `REPLACE_ME_WITH_FASTAPI_BASE_URL` with the deployed FastAPI base URL (e.g. `https://api.yourdomain.com`). Do not use `http://localhost` in production.
+4. Open the **Request Scheduled Sync** node and select/create the `ai-chief-of-staff-n8n-service-auth` HTTP Header Auth credential.
+5. (Recommended) Enable "Do not execute if another execution is still running" on the Schedule Trigger if your n8n version supports it, to prevent overlapping scheduled executions.
+6. Verify the backend `/api/v1/gmail/auth-test` endpoint rejects missing/invalid auth (401) and accepts the service key (200) **before** enabling the workflow — use the safe auth-test endpoint only; do not trigger the real analyze-scheduled endpoint until side effects are understood.
+7. Activate the workflow only after all checks pass. Confirm Active = true and review the next scheduled execution in n8n Cloud without forcing a Gmail processing run.
+
+### Manual verification checklist
+- [ ] Legacy workflow backed up and left disabled.
+- [ ] New workflow imported; `baseUrl` replaced; service-auth credential selected.
+- [ ] FastAPI rejects missing/invalid service authentication (401) via `/api/v1/gmail/auth-test`.
+- [ ] FastAPI selects eligible users itself; never trusts caller-supplied user IDs.
+- [ ] A connected test user's new email is fetched, classified, summarized.
+- [ ] Repeated run does not duplicate email or analysis (X-Request-ID idempotency).
+- [ ] User data remains isolated; partial failures reported accurately.
 - [ ] n8n receives no OAuth tokens or full email bodies.
-- [ ] Suggested reply appears in dashboard.
-- [ ] Sending requires explicit approval and uses connected user's Gmail.
+- [ ] Sending requires explicit ApprovalService approval and uses connected user's Gmail.
+- [ ] Workflow Active = true; next scheduled execution visible.
 
 ## Troubleshooting
 | Symptom | Check |

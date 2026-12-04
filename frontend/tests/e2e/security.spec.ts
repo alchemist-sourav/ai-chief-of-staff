@@ -49,6 +49,7 @@ test.describe.serial('Security', () => {
   });
 
   test('protected routes require authentication', async ({ page }) => {
+    await page.evaluate(() => localStorage.removeItem('access_token'));
     const protectedRoutes = [
       '/',
       '/tasks',
@@ -76,7 +77,7 @@ test.describe.serial('Security', () => {
     // Try to trigger approval via chat - this would require backend interaction
     // For now, verify approval page loads and has confirmation dialog
     await page.goto('/approvals');
-    await expect(page.locator('text=Approval Requests')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Approval Requests' })).toBeVisible();
     // Verify approve/reject buttons exist for pending approvals
     const approveButtons = page.locator('button:has-text("Approve")');
     const rejectButtons = page.locator('button:has-text("Reject")');

@@ -1328,3 +1328,41 @@ async def test_read_email_full_connect_dict_unpacking_fix(
 
     assert email is not None
     assert email["id"] == "msg_full"
+
+@pytest.mark.asyncio
+async def test_draft_email_execution_links_existing_draft_without_duplicate(
+    db_session: AsyncSession, test_user: User
+):
+    from app.models.email import EmailDraft
+    from app.services.tools.draft_email_tool import DraftEmailTool
+
+    result = await DraftEmailTool().execute(
+        session=db_session,
+        user_id=test_user.id,
+        recipient="recipient@example.com",
+        subject="Draft subject",
+        body="Draft body",
+    )
+
+    assert result.success is True
+    assert result.approval_id
+
+    await ApprovalService.approve_request(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=result.approval_id,
+    )
+    execution = await ApprovalService.execute_approved_action(
+        session=db_session,
+        user_id=test_user.id,
+        request_id=result.approval_id,
+    )
+
+    assert execution.status == ApprovalStatus.EXECUTED
+    assert execution.result_data["draft_id"] == result.data["draft_id"]
+
+    drafts = (await db_session.execute(select(EmailDraft))).scalars().all()
+    assert len(drafts) == 1
+    assert drafts[0].id == result.data["draft_id"]
+    assert drafts[0].approval_id == result.approval_id
+    assert drafts[0].status == "approved"
