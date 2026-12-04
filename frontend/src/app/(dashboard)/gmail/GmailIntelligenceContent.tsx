@@ -708,7 +708,7 @@ export function GmailIntelligenceContent() {
       {/* Email Detail Dialog */}
       {selectedEmail && (
         <Dialog open={!!selectedEmail} onOpenChange={(open) => !open && setSelectedEmail(null)}>
-          <DialogContent className="max-w-xs sm:max-w-3xl overflow-y-auto max-h-[calc(100vh-4rem)]">
+          <DialogContent className="w-[calc(100vw-1.5rem)] max-w-3xl max-h-[85vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{selectedEmail.email.subject}</DialogTitle>
               <DialogDescription>
@@ -716,12 +716,12 @@ export function GmailIntelligenceContent() {
               </DialogDescription>
             </DialogHeader>
             {fullEmailLoading ? (
-              <DialogContent className="space-y-4 py-4 text-center">
+              <div className="space-y-4 py-4 text-center">
                 <Loader2 className="h-6 w-6 animate-spin mx-auto text-muted-foreground" />
                 <p className="text-sm text-muted-foreground">Loading full email...</p>
-              </DialogContent>
+              </div>
             ) : (
-              <DialogContent className="space-y-4">
+              <div className="space-y-4">
                 <div className="flex items-center gap-2">
                   <CategoryBadge category={selectedEmail.classification?.category || 'normal'} />
                   {selectedEmail.classification?.reply_required && (
@@ -743,7 +743,7 @@ export function GmailIntelligenceContent() {
                   {fullEmailError && (
                     <p className="text-sm text-destructive">{fullEmailError}</p>
                   )}
-                  {fullEmailData && fullEmailData.body && (
+                  {fullEmailData && (fullEmailData.body || fullEmailData.body_html) && (
                     <div className="mt-4">
                       <p className="font-medium text-sm text-muted-foreground">Message Body:</p>
                       <div className="mt-1 p-3 rounded bg-muted text-sm text-foreground prose max-w-none">
@@ -860,7 +860,7 @@ export function GmailIntelligenceContent() {
                     View Full Email
                   </Button>
                 </div>
-              </DialogContent>
+              </div>
             )}
           </DialogContent>
         </Dialog>
