@@ -214,6 +214,78 @@ async def gmail_recent_emails(
 
 
 @router.get(
+    "/sync-status",
+    summary="Get Gmail synchronization status",
+    description="Return the authenticated user's persisted Gmail sync cursor and last-run status.",
+)
+async def gmail_sync_status(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    gmail_service = GmailService(user_id=current_user.id, session=session)
+    sync_state = await gmail_service.get_sync_state(session)
+    if not sync_state:
+        return {
+            "status": "never",
+            "last_history_id": None,
+            "last_sync_at": None,
+            "last_sync_status": None,
+            "last_sync_error": None,
+            "emails_processed": 0,
+        }
+    return {
+        "status": sync_state.get("last_sync_status") or "never",
+        **sync_state,
+    }
+
+
+@router.post(
+    "/sync",
+    summary="Synchronize and classify Gmail messages",
+    description="Incrementally sync the authenticated user's Gmail messages, then classify newly available messages.",
+)
+@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+async def gmail_sync(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    gmail_service = GmailService(user_id=current_user.id, session=session)
+    try:
+        sync_result = await gmail_service.sync_emails_incremental(session=session)
+        sync_status = sync_result.get("status")
+        analysis_result = {"processed": 0, "errors": 0}
+        if sync_status in ("completed", "partial", "no_changes"):
+            analysis_result = await gmail_intelligence.analyze_user_emails(
+                session=session,
+                user_id=current_user.id,
+                max_emails=50,
+            )
+        return {
+            **sync_result,
+            "analysis": {
+                "processed": analysis_result.get("processed", 0),
+                "errors": analysis_result.get("errors", 0)
+                if isinstance(analysis_result.get("errors"), int) else 0,
+                "by_category": analysis_result.get("by_category", {}),
+                "reply_required": analysis_result.get("reply_required", 0),
+            },
+            "message": (
+                f"Sync {sync_status}: {sync_result.get('new_emails', 0)} new email(s); "
+                f"{analysis_result.get('processed', 0)} classified."
+            ),
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Gmail sync failed for user %s", current_user.id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Gmail synchronization failed. Check the Gmail connection and try again.",
+        )
+
+
+@router.get(
     "/synced-emails",
     response_model=List[SyncedEmail],
     summary="List persisted emails with classifications",

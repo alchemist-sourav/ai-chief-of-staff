@@ -11,6 +11,7 @@ class N8NWorkflowInfo(BaseModel):
     id: str
     name: str
     description: str
+    parameters: Optional[Dict[str, Any]] = None
 
 
 class N8NStatusResponse(BaseModel):
@@ -81,7 +82,8 @@ class GenerateProposalRequest(BaseModel):
     """Request body for generating a structured payload from natural language."""
 
     workflow_id: str = Field(..., min_length=1, max_length=100)
-    natural_instruction: str = Field(..., min_length=1, max_length=5000)
+    natural_instruction: str = Field(default="", max_length=5000)
+    input: Dict[str, Any] = Field(default_factory=dict)
     reason: Optional[str] = Field(None, max_length=1000)
 
 

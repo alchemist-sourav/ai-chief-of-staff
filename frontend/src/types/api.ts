@@ -206,6 +206,16 @@ export interface N8NWorkflowInfo {
   id: string;
   name: string;
   description: string;
+  parameters?: {
+    properties?: Record<string, {
+      type?: string;
+      format?: string;
+      title?: string;
+      description?: string;
+      default?: unknown;
+    }>;
+    required?: string[];
+  };
 }
 
 export interface N8NStatusResponse {
@@ -303,7 +313,8 @@ export interface GmailSendRequestResponse {
 
 export interface GenerateProposalRequest {
   workflow_id: string;
-  natural_instruction: string;
+  natural_instruction?: string;
+  input?: Record<string, unknown>;
   reason?: string;
 }
 
@@ -389,7 +400,7 @@ export interface EmailDraft {
 }
 
 export interface SyncStatus {
-  status: 'syncing' | 'completed' | 'partial' | 'error' | 'no_changes';
+  status: 'syncing' | 'completed' | 'partial' | 'error' | 'no_changes' | 'never';
   last_history_id: string | null;
   last_sync_at: string | null;
   last_sync_status: string | null;

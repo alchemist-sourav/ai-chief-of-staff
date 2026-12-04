@@ -302,19 +302,15 @@ export function GmailIntelligenceContent() {
     }
   }, []);
 
-  const fetchClassifications = useCallback(async () => {
-    try {
-      // const classificationsData = await api.getClassifications();
-      // setClassifications(classificationsData);
-    } catch (error) {
-      console.error('Failed to fetch classifications:', error);
-    }
-  }, []);
-
   const fetchSyncStatus = useCallback(async () => {
     try {
-      // const status = await api.getSyncStatus();
-      // setSyncStatus(status);
+      const status = await api.getSyncStatus();
+      setSyncStatus({
+        status: status.last_sync_status || 'never',
+        lastSync: status.last_sync_at,
+        processed: status.emails_processed || 0,
+        errors: status.last_sync_error ? 1 : 0,
+      });
     } catch (error) {
       console.error('Failed to fetch sync status:', error);
     }
@@ -327,20 +323,22 @@ export function GmailIntelligenceContent() {
       return;
     }
     fetchEmails();
-    fetchClassifications();
     fetchSyncStatus();
-  }, [authLoading, user, router, fetchEmails, fetchClassifications, fetchSyncStatus]);
+  }, [authLoading, user, router, fetchEmails, fetchSyncStatus]);
 
   const handleSync = async () => {
     setIsSyncing(true);
     try {
-      // const result = await api.triggerSync();
-      // toast.success('Sync completed');
-      // fetchEmails();
-      // fetchSyncStatus();
-    } catch (error) {
+      const result = await api.triggerSync();
+      await Promise.all([fetchEmails(), fetchSyncStatus()]);
+      if (result.status === 'error' || result.status === 'partial') {
+        toast.warning(result.message || `Sync finished with ${result.errors} error(s)`);
+      } else {
+        toast.success(result.message || `Sync completed: ${result.new_emails} new email(s)`);
+      }
+    } catch (error: any) {
       console.error('Sync failed:', error);
-      toast.error('Sync failed');
+      toast.error(error?.response?.data?.detail || 'Gmail sync failed. Please check your Gmail connection.');
     } finally {
       setIsSyncing(false);
     }
@@ -555,7 +553,9 @@ export function GmailIntelligenceContent() {
           <Badge variant="outline" className={cn(
             syncStatus?.status === 'syncing'
               ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400'
-              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400'
+              : syncStatus?.status === 'error'
+                ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400'
+                : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400'
           )}>
             {syncStatus?.status === 'syncing' ? (
               <>
@@ -566,20 +566,21 @@ export function GmailIntelligenceContent() {
                 Syncing
               </>
             ) : (
-              'Synced'
+              syncStatus?.status === 'never' ? 'Not synced yet' :
+              syncStatus?.status === 'error' ? 'Sync error' : 'Synced'
             )}
           </Badge>
           <Button
             variant="outline"
             size="sm"
             onClick={handleSync}
-            disabled={isLoading}
+            disabled={isLoading || isSyncing}
           >
             <svg className="mr-2 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v15.5A2.5 2.5 0 006.5 19H15" />
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 2v13.5A2.5 2.5 0 006.5 19H15" />
             </svg>
-            Refresh
+            {isSyncing ? "Syncing..." : "Sync now"}
           </Button>
         </div>
       </div>
