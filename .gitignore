@@ -1,6 +1,6 @@
-# Environments & Secrets
+# Environment files and secrets
 .env
-.env.local
+.env.*
 *.env
 !.env.example
 
@@ -11,98 +11,54 @@ __pycache__/
 *.so
 .Python
 build/
-develop-eggs/
 dist/
-downloads/
-eggs/
-.eggs/
-/lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
+.eggs/
+wheels/
 
 # Virtual environments
-venv/
 .venv/
+venv/
 ENV/
 env/
 
-# Testing & Coverage
+# Tests and coverage
 .pytest_cache/
 .coverage
 htmlcov/
+coverage/
+*.lcov
 
-# Node / Next.js (for frontend)
+# Node / Next.js
 node_modules/
 .next/
 out/
+*.tsbuildinfo
 
-# Playwright test artifacts
+# Playwright artifacts
 frontend/playwright-report/
 frontend/test-results/
 frontend/playwright/.cache/
 
-# IDE / OS
+# Runtime logs and local outputs
+*.log
+*.pid
+*.seed
+/backend/*_results*.txt
+/backend/*_output*.txt
+/backend/*_verification*.txt
+/frontend/*_results*.txt
+/frontend/*_output*.txt
+
+# Local databases and backups
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*_backup_*.db
+
+# IDE and operating system
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
-
-# Database files and backups
-*.db
-*.sqlite3
-*.db-*
-*_backup_*.db
-chief_of_staff.db*
-*.bak
-
-# TypeScript build cache
-*.tsbuildinfo
-
-# Coverage
-coverage/
-*.lcov
-# Local test and build output reports
-/backend/*_results*.txt
-/backend/*_output*.txt
-/backend/*_final*.txt
-/backend/*_final_*.txt
-/backend/*_test*.txt
-/backend/*_verification*.txt
-/backend/output.txt
-/backend/original_test_output.txt
-/backend/oauth_result.txt
-
-/frontend/build_results*.txt
-/frontend/lint_results*.txt
-/frontend/typecheck_results*.txt
-
-# Local-only maintenance utility
-/backend/scripts/reset_password.py
-
-
-.env
-.env.*
-!.env.example
-
-node_modules/
-.next/
-__pycache__/
-.pytest_cache/
-.venv/
-venv/
-dist/
-build/
-coverage/
-*.pyc
-
-# Secrets and local databases
-*.pem
-*.key
-*.sqlite
-*.db
