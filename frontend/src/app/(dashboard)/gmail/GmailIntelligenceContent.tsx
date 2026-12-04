@@ -302,11 +302,6 @@ export function GmailIntelligenceContent() {
     }
   }, []);
 
-  const fetchClassifications = useCallback(async () => {
-    // Classifications are returned with each persisted email by /gmail/synced-emails.
-    await fetchEmails();
-  }, [fetchEmails]);
-
   const fetchSyncStatus = useCallback(async () => {
     try {
       const status = await api.getSyncStatus();
@@ -328,9 +323,8 @@ export function GmailIntelligenceContent() {
       return;
     }
     fetchEmails();
-    fetchClassifications();
     fetchSyncStatus();
-  }, [authLoading, user, router, fetchEmails, fetchClassifications, fetchSyncStatus]);
+  }, [authLoading, user, router, fetchEmails, fetchSyncStatus]);
 
   const handleSync = async () => {
     setIsSyncing(true);
