@@ -92,6 +92,19 @@ async def approve_and_execute_approval(
     """Authorize and execute a pending approval request."""
     comment = decision.comment if decision else None
     try:
+        # Load and validate the request before changing state. This also gives
+        # us a clear 404 instead of allowing a missing row to become an opaque 500.
+        approval = await ApprovalService.get_request(
+            session=session,
+            user_id=current_user.id,
+            request_id=approval_id,
+        )
+        if not approval:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Approval request not found.",
+            )
+
         # 1. State transition: PENDING -> APPROVED
         await ApprovalService.approve_request(
             session=session,
@@ -107,6 +120,11 @@ async def approve_and_execute_approval(
             user_id=current_user.id,
             request_id=approval_id,
         )
+        if not approval:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Approval request not found.",
+            )
 
         # Apply draft content overrides before execution so the cryptographic
         # hash covers the exact content being approved. If the user edited the
@@ -123,6 +141,9 @@ async def approve_and_execute_approval(
                 overrides["body_html"] = decision.body_html
             if overrides:
                 updated_payload = dict(approval.proposed_payload or {})
+                # DraftEmailTool stores draft fields at the payload root. Keep
+                # that shape stable; merge only the fields the user explicitly
+                # edited so omitted optional values do not erase stored content.
                 updated_payload.update(overrides)
                 approval.proposed_payload = updated_payload
                 approval.payload_hash = compute_canonical_payload_hash(updated_payload)
@@ -159,10 +180,19 @@ async def approve_and_execute_approval(
         )
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        # Keep internal exception details in server logs, not in the API
+        # response. The persisted approval record also captures handler errors.
+        import logging
+        logging.getLogger("ai_chief_of_staff.approvals_api").exception(
+            "Unexpected approval failure for request %s (user %s)",
+            approval_id,
+            current_user.id,
+        )
+        await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="An error occurred while approving the action.",
+            detail="Approval failed due to an internal error. Check the approval record and server logs.",
         )
 
 
