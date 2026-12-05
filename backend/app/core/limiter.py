@@ -19,12 +19,10 @@ def get_client_ip(request: Request) -> str:
     if settings.TRUST_PROXY_HEADERS:
         forwarded_for = request.headers.get("x-forwarded-for") or request.headers.get("X-Forwarded-For")
         if forwarded_for:
-            # Client IP is the leftmost entry in X-Forwarded-For list
             client_ip = forwarded_for.split(",")[0].strip()
             if client_ip:
                 return client_ip
 
-    # Direct connection socket IP fallback
     if request.client and request.client.host:
         return request.client.host
 
@@ -43,62 +41,18 @@ def get_test_client_ip(request: Request) -> str:
     if not testing:
         return get_client_ip(request)
 
-    # Use the normalized path as the key so each test route has independent limits
     path = request.url.path
     if path.startswith("/api/"):
         return f"test:{path}"
     return get_client_ip(request)
 
 
-
 settings = get_settings()
-
 
 limiter = Limiter(
     key_func=get_test_client_ip,
     enabled=settings.RATELIMIT_ENABLED,
 )
-
-
-def sync_limiter_state():
-    """Synchronize ConditionalLimiter internal state with module-level limiter enabled flag."""
-    conditional_limiter._limiter.enabled = limiter.enabled
-
-
-class ConditionalLimiter:
-    """Wrapper around Limiter that applies the SlowAPI decorator at module import time,
-    regardless of the RATELIMIT_ENABLED setting. Rate-limit enforcement is controlled
-    by the module-level limiter.enabled flag.
-
-    The decorator is always applied so that tests can reliably enable/disable rate limiting
-    via limiter.enabled. When limiter.enabled is False, the SlowAPI middleware still
-    decorates the function but enforcement is disabled (requests pass through without
-    rate-limit checking). When limiter.enabled is True, the SlowAPI middleware enforces
-    the configured rate limits.
-
-    This preserves the ConditionalLimiter pattern while allowing tests to reliably
-    enable/disable rate limiting by setting limiter.enabled."""
-
-    def __init__(self, key_func):
-        self._limiter = Limiter(key_func=key_func, enabled=True)
-
-    def limit(self, limit_string: str, **kwargs):
-        """Always apply the SlowAPI decorator. Enforcement is controlled by
-        the module-level limiter.enabled flag."""
-        def decorator(func):
-            return self._limiter.limit(limit_string)(func)
-        return decorator
-
-    def __getattr__(self, name):
-        # Delegate other attributes to the underlying limiter
-        return getattr(self._limiter, name)
-
-
-# Create conditional limiter that checks RATELIMIT_ENABLED at runtime
-conditional_limiter = ConditionalLimiter(key_func=get_test_client_ip)
-
-# Synchronize the internal limiter state with the module-level enabled flag
-sync_limiter_state()
 
 
 def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:

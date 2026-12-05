@@ -21,7 +21,7 @@ from app.schemas.auth import (
     UserMeResponse,
 )
 from app.services.auth_service import auth_service
-from app.core.limiter import conditional_limiter
+from app.core.limiter import limiter
 from app.services.encryption_service import encrypt_token, decrypt_token
 from app.core.config import get_settings
 
@@ -71,7 +71,7 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
         429: {"description": "Rate limit exceeded (3 registrations per minute)."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_REGISTER)
+@limiter.limit(settings.RATELIMIT_REGISTER)
 async def register(
     request: Request,
     data: RegisterRequest,
@@ -94,7 +94,7 @@ async def register(
         429: {"description": "Rate limit exceeded (5 logins per minute)."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_LOGIN)
+@limiter.limit(settings.RATELIMIT_LOGIN)
 async def login(
     request: Request,
     data: LoginRequest,
@@ -179,7 +179,7 @@ def _get_google_auth_url(client_id: str, redirect_uri: str, code_challenge: str,
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_connect(
     request: Request,
     current_user: User = Depends(get_current_user),
@@ -237,7 +237,7 @@ async def gmail_connect(
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_callback(
     request: Request,
     code: Optional[str] = Query(None, description="Authorization code from Google"),
@@ -464,7 +464,7 @@ async def _fetch_google_user_email(access_token: str) -> Optional[str]:
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_status(
     request: Request,
     current_user: User = Depends(get_current_user),
@@ -500,7 +500,7 @@ async def gmail_status(
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_disconnect(
     request: Request,
     current_user: User = Depends(get_current_user),
@@ -588,7 +588,7 @@ async def gmail_disconnect(
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_send_request(
     request: Request,
     recipient: str = Query(..., description="Email recipient address"),

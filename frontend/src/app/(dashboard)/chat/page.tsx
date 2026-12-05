@@ -3,14 +3,28 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Badge } from '@/components/ui/badge';
-import { Bot, Send, Loader2, Sparkles, MessageSquare, CheckSquare, Database, FileCheck, AlertCircle, CheckCircle, Clock } from 'lucide-react';
+import {
+  AlertCircle,
+  Bot,
+  CheckCircle,
+  CheckSquare,
+  Database,
+  FileCheck,
+  Loader2,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Send,
+  Sparkles,
+} from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import { api } from '@/lib/api';
-import type { AgentChatResponse, ToolCallInfo, AgentStepLog } from '@/types/api';
+import type { AgentChatResponse, ToolCallInfo } from '@/types/api';
+import { ChatMarkdown } from '@/components/chat/ChatMarkdown';
+import { ToolResults } from '@/components/chat/ToolResults';
 import { toast } from 'sonner';
 
 interface Message {
@@ -19,70 +33,74 @@ interface Message {
   timestamp: Date;
   toolCalls?: ToolCallInfo[];
   pendingApprovalId?: string;
-  executionSteps?: AgentStepLog[];
-  memoriesUsed?: string[];
-  workflowProposal?: {
-    workflow_name: string;
-    workflow_id: string;
-    natural_instruction: string;
-    structured_payload: Record<string, any>;
-    human_readable_summary: string;
-  };
+  memoriesCount?: number;
 }
+
+interface ChatError {
+  message: string;
+  retryText: string;
+}
+
+function hasStructuredTaskResults(toolCalls?: ToolCallInfo[]): boolean {
+  return (toolCalls ?? []).some((call) => {
+    const result = call.result;
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
+      const data = result as Record<string, unknown>;
+      if (Array.isArray(data.tasks)) return true;
+      if (typeof data.task_id === 'string' && data.task_id.length > 0) return true;
+    }
+    return (
+      call.tool_name === 'list_tasks' ||
+      call.tool_name === 'create_task' ||
+      call.tool_name === 'update_task'
+    );
+  });
+}
+
+const SUGGESTIONS = [
+  "What's on my plate today?",
+  'Create a task to prepare the Q4 report',
+  'Save a preference: I like concise updates',
+];
 
 export default function ChatPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<ChatError | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [messages, isLoading, error]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() || isLoading) return;
+  const performSend = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || isLoading) return;
 
-    const userMessage: Message = { role: 'user', content: input, timestamp: new Date() };
+    const userMessage: Message = { role: 'user', content: text, timestamp: new Date() };
     setMessages((prev) => [...prev, userMessage]);
-    const currentInput = input;
     setInput('');
+    setError(null);
     setIsLoading(true);
 
     try {
-      const response = await api.agentChat({
-        message: currentInput,
+      const response = (await api.agentChat({
+        message: text,
         conversation_id: conversationId || undefined,
         include_memory: true,
-      });
+      })) as AgentChatResponse;
 
       setConversationId(response.conversation_id);
 
-      // Determine if this is a workflow proposal (trigger_n8n_workflow tool)
-      const hasWorkflowTool = response.tool_calls_executed?.some(
-        (tc: { tool_name: string }) => tc.tool_name === 'trigger_n8n_workflow'
-      );
-
       const assistantMessage: Message = {
         role: 'assistant',
-        content: response.reply,
+        content: response.reply || '',
         timestamp: new Date(),
-        toolCalls: response.tool_calls_executed,
-        pendingApprovalId: response.pending_approval_id,
-        executionSteps: response.execution_steps,
-        memoriesUsed: response.memories_used,
-        // Add workflow proposal data if this was an n8n workflow trigger
-        workflowProposal: hasWorkflowTool
-          ? {
-              workflow_name: '',
-              workflow_id: '',
-              natural_instruction: currentInput,
-              structured_payload: {},
-              human_readable_summary: '',
-            }
-          : undefined,
+        toolCalls: Array.isArray(response.tool_calls_executed) ? response.tool_calls_executed : [],
+        pendingApprovalId: response.pending_approval_id || undefined,
+        memoriesCount: Array.isArray(response.memories_used) ? response.memories_used.length : 0,
       };
       setMessages((prev) => [...prev, assistantMessage]);
 
@@ -91,49 +109,103 @@ export default function ChatPage() {
           description: 'An approval request has been created. Check the Approvals page.',
         });
       }
-    } catch (error) {
-      console.error('Chat error:', error);
+    } catch (caught) {
       let message = 'Failed to send message';
-      if (error && typeof error === 'object' && 'response' in error) {
-        const axiosError = error as { response?: { data?: { detail?: string } } };
+      if (caught && typeof caught === 'object' && 'response' in caught) {
+        const axiosError = caught as { response?: { data?: { detail?: string } } };
         message = axiosError.response?.data?.detail || 'Failed to send message';
-      } else if (error instanceof Error) {
-        message = error.message;
+      } else if (caught instanceof Error) {
+        message = caught.message;
       }
+
+      setMessages((prev) => prev.slice(0, -1));
+      setError({ message, retryText: text });
       toast.error(message);
-      setMessages((prev) => prev.slice(0, -1)); // Remove user message on error
     } finally {
       setIsLoading(false);
     }
   };
 
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    void performSend(input);
+  };
+
   const handleNewChat = () => {
     setMessages([]);
     setConversationId(null);
+    setError(null);
+    setInput('');
   };
 
   return (
-    <div className="h-[calc(100vh-4rem)] flex flex-col">
-      <div className="mb-6">
-        <h1 className="text-3xl font-bold tracking-tight">AI Assistant</h1>
-        <p className="text-muted-foreground mt-1">
-          Chat with your AI Chief of Staff. Powered by the autonomous agent.
-        </p>
+    <div className="flex h-[calc(100vh-4rem)] flex-col">
+      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">AI Assistant</h1>
+          <p className="mt-1 text-muted-foreground">
+            Chat with your AI Chief of Staff. Powered by the autonomous agent.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Badge variant="secondary" className="w-fit gap-1.5 px-3 py-1">
+            <Sparkles className="h-3.5 w-3.5 text-primary" />
+            Autonomous agent
+          </Badge>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5 lg:hidden"
+            onClick={handleNewChat}
+            aria-label="Start new chat"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New
+          </Button>
+        </div>
       </div>
 
-      <div className="flex-1 flex overflow-hidden rounded-lg border bg-card">
-        <div className="w-full lg:w-3/4 flex flex-col border-r border-border">
-          <div className="flex-1 overflow-hidden">
-            <ScrollArea className="h-full p-4">
-              <div className="space-y-4 max-w-3xl mx-auto">
-                {messages.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center h-64 text-center text-muted-foreground">
-                    <Sparkles className="h-12 w-12 mb-4 opacity-50" />
-                    <h3 className="text-lg font-medium mb-2">Start a conversation</h3>
-                    <p className="text-sm max-w-xs">Ask me to create tasks, save preferences, or help with your daily work.</p>
-                  </div>
-                ) : (
-                  messages.map((message, index) => (
+      <div className="flex min-h-0 flex-1 overflow-hidden rounded-xl border bg-card shadow-sm">
+        <section className="flex min-w-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <ScrollArea className="h-full">
+              <div className="p-4 sm:p-6">
+                <div
+                  className="mx-auto max-w-3xl space-y-5"
+                  role="log"
+                  aria-live="polite"
+                  aria-relevant="additions"
+                  aria-label="Conversation"
+                >
+                  {messages.length === 0 && !error && !isLoading ? (
+                    <div className="flex flex-col items-center justify-center py-16 text-center text-muted-foreground">
+                      <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10">
+                        <Sparkles className="h-7 w-7 text-primary" />
+                      </div>
+                      <h3 className="mb-2 text-lg font-medium text-foreground">
+                        Start a conversation
+                      </h3>
+                      <p className="max-w-sm text-sm">
+                        Ask me to create tasks, save preferences, review your priorities, or prepare
+                        an approval request.
+                      </p>
+                      <div className="mt-6 flex w-full max-w-lg flex-wrap justify-center gap-2">
+                        {SUGGESTIONS.map((suggestion) => (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            onClick={() => void performSend(suggestion)}
+                            className="rounded-full border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
+                          >
+                            {suggestion}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {messages.map((message, index) => (
                     <div
                       key={index}
                       className={cn(
@@ -143,11 +215,12 @@ export default function ChatPage() {
                     >
                       <div
                         className={cn(
-                          'h-8 w-8 rounded-full flex items-center justify-center shrink-0',
+                          'flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
                           message.role === 'user'
                             ? 'bg-primary text-primary-foreground'
-                            : 'bg-muted'
+                            : 'bg-muted text-foreground'
                         )}
+                        aria-hidden="true"
                       >
                         {message.role === 'user' ? (
                           <MessageSquare className="h-4 w-4" />
@@ -155,92 +228,149 @@ export default function ChatPage() {
                           <Bot className="h-4 w-4" />
                         )}
                       </div>
+
                       <div
                         className={cn(
-                          'max-w-[70%] rounded-2xl px-4 py-2',
+                          'min-w-0 rounded-2xl px-4 py-3',
                           message.role === 'user'
-                            ? 'bg-primary text-primary-foreground rounded-br-none'
-                            : 'bg-muted rounded-bl-none'
+                            ? 'max-w-[85%] rounded-br-sm bg-primary text-primary-foreground shadow-sm sm:max-w-[75%]'
+                            : 'max-w-full rounded-bl-sm border bg-muted shadow-sm sm:max-w-[85%]'
                         )}
                       >
-                        <p className="text-sm whitespace-pre-wrap">{message.content}</p>
-                        <p className={cn('text-xs mt-1 opacity-60', message.role === 'user' ? 'text-right' : '')}>
+                        {message.role === 'user' ? (
+                          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                            {message.content}
+                          </p>
+                        ) : (
+                          <>
+                            <ChatMarkdown
+                              content={message.content || 'I finished processing your request.'}
+                              suppressTaskTables={hasStructuredTaskResults(message.toolCalls)}
+                            />
+                            {message.toolCalls && message.toolCalls.length > 0 && (
+                              <ToolResults
+                                toolCalls={message.toolCalls}
+                                pendingApprovalId={message.pendingApprovalId}
+                              />
+                            )}
+                            {!message.toolCalls?.length && message.pendingApprovalId && (
+                              <ToolResults
+                                toolCalls={[]}
+                                pendingApprovalId={message.pendingApprovalId}
+                              />
+                            )}
+                            {message.memoriesCount && message.memoriesCount > 0 ? (
+                              <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                <Sparkles className="h-3 w-3" />
+                                Personalized with your saved context
+                              </p>
+                            ) : null}
+                          </>
+                        )}
+
+                        <p
+                          className={cn(
+                            'mt-1.5 text-[11px]',
+                            message.role === 'user'
+                              ? 'text-right text-primary-foreground/70'
+                              : 'text-muted-foreground'
+                          )}
+                        >
                           {formatRelativeTime(message.timestamp.toISOString())}
                         </p>
-                        {message.toolCalls && message.toolCalls.length > 0 && (
-                          <div className="mt-2 space-y-1">
-                            {message.toolCalls.map((toolCall, i) => (
-                              <div key={i} className="text-xs font-mono bg-background/50 p-2 rounded">
-                                <span className="font-medium">{toolCall.tool_name}</span>
-                                {toolCall.requires_approval && (
-                                  <Badge variant="outline" className="ml-2 bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400">
-                                    Requires Approval
-                                  </Badge>
-                                )}
-                                <pre className="mt-1 whitespace-pre-wrap text-[10px] overflow-x-auto">{JSON.stringify(toolCall.arguments, null, 2)}</pre>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        {message.pendingApprovalId && (
-                          <div className="mt-2 flex items-center gap-2">
-                            <AlertCircle className="h-4 w-4 text-amber-500" />
-                            <span className="text-xs text-amber-600 dark:text-amber-400">
-                              Approval required: {message.pendingApprovalId.slice(0, 8)}...
-                            </span>
-                          </div>
-                        )}
-                        {message.executionSteps && message.executionSteps.length > 0 && (
-                          <div className="mt-2 space-y-1">
-                            {message.executionSteps.map((step, i) => (
-                              <div key={i} className="text-xs text-muted-foreground flex items-center gap-1">
-                                <Clock className="h-3 w-3" />
-                                <span>Step {step.step}: {step.action_type} - {step.detail}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        {message.memoriesUsed && message.memoriesUsed.length > 0 && (
-                          <div className="mt-2 space-y-1">
-                            <p className="text-xs font-medium text-muted-foreground">Memories used:</p>
-                            <div className="flex flex-wrap gap-1">
-                              {message.memoriesUsed.map((mem, i) => (
-                                <Badge key={i} variant="outline" className="bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 text-xs">
-                                  {mem}
-                                </Badge>
-                              ))}
-                            </div>
-                          </div>
-                        )}
                       </div>
                     </div>
-                  ))
-                )}
-                <div ref={messagesEndRef} />
+                  ))}
+
+                  {isLoading && (
+                    <div className="flex gap-3">
+                      <div
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-foreground"
+                        aria-hidden="true"
+                      >
+                        <Bot className="h-4 w-4" />
+                      </div>
+                      <div
+                        className="rounded-2xl rounded-bl-sm border bg-muted px-4 py-3 shadow-sm"
+                        role="status"
+                        aria-live="polite"
+                      >
+                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <span>Working on your request...</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {error && (
+                    <div className="flex gap-3" role="alert">
+                      <div
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive"
+                        aria-hidden="true"
+                      >
+                        <AlertCircle className="h-4 w-4" />
+                      </div>
+                      <div
+                        className="max-w-full rounded-2xl rounded-bl-sm border border-destructive/30 bg-destructive/5 px-4 py-3 sm:max-w-[85%]"
+                        data-testid="chat-error"
+                      >
+                        <p className="text-sm font-medium text-destructive">
+                          I couldn&apos;t complete that request
+                        </p>
+                        <p className="mt-1 text-sm text-muted-foreground">{error.message}</p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="mt-3 h-8 gap-1.5 text-xs"
+                          onClick={() => void performSend(error.retryText)}
+                          disabled={isLoading}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Try again
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div ref={messagesEndRef} />
+                </div>
               </div>
             </ScrollArea>
           </div>
-          <div className="border-t border-border p-4">
-            <form onSubmit={handleSubmit} className="flex gap-2">
+
+          <div className="border-t bg-card p-4">
+            <form onSubmit={handleSubmit} className="flex items-center gap-2">
               <Input
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(event) => setInput(event.target.value)}
                 placeholder="Message AI Chief of Staff..."
                 disabled={isLoading}
                 className="flex-1"
                 aria-label="Chat input"
+                autoComplete="off"
               />
-              <Button type="submit" disabled={isLoading || !input.trim()} size="icon">
-                {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              <Button
+                type="submit"
+                disabled={isLoading || !input.trim()}
+                size="icon"
+                aria-label="Send message"
+              >
+                {isLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
               </Button>
             </form>
-            <p className="text-xs text-muted-foreground text-center mt-2">
+            <p className="mt-2 text-center text-xs text-muted-foreground">
               Press Enter to send • Shift+Enter for new line
             </p>
           </div>
-        </div>
+        </section>
 
-        <div className="lg:w-1/4 border-l border-border bg-muted/30 p-4 overflow-y-auto">
+        <aside className="hidden w-72 shrink-0 flex-col overflow-y-auto border-l bg-muted/30 p-4 lg:flex xl:w-80">
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Conversation</CardTitle>
@@ -263,11 +393,11 @@ export default function ChatPage() {
             <CardContent className="space-y-2 text-sm text-muted-foreground">
               <div className="flex items-center gap-2">
                 <CheckSquare className="h-4 w-4 text-primary" />
-                <span>Create & manage tasks</span>
+                <span>Create &amp; manage tasks</span>
               </div>
               <div className="flex items-center gap-2">
                 <Database className="h-4 w-4 text-primary" />
-                <span>Save & retrieve memories</span>
+                <span>Save &amp; retrieve memories</span>
               </div>
               <div className="flex items-center gap-2">
                 <FileCheck className="h-4 w-4 text-primary" />
@@ -283,19 +413,7 @@ export default function ChatPage() {
               </div>
             </CardContent>
           </Card>
-
-          {conversationId && (
-            <Card className="mt-4">
-              <CardHeader>
-                <CardTitle className="text-base">Debug Info</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-1 text-xs text-muted-foreground font-mono">
-                <p>Conv ID: {conversationId.slice(0, 12)}...</p>
-                <p>Messages: {messages.length}</p>
-              </CardContent>
-            </Card>
-          )}
-        </div>
+        </aside>
       </div>
     </div>
   );

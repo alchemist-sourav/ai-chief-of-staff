@@ -68,6 +68,34 @@ class GroqAIService:
             logger.exception("Unexpected AI service error")
             return HTTPException(status_code=500, detail="Unexpected AI service error")
 
+    async def complete_text(
+        self,
+        messages: List[Dict[str, Any]],
+        model: Optional[str] = None,
+        max_tokens: int = 1024,
+        temperature: float = 0.3,
+    ) -> str:
+        """Run a stateless chat completion without persisting any records.
+
+        This is the dedicated path for non-conversational workloads (such as
+        email classification and batch analysis). It never creates a
+        ``Conversation`` or ``Message`` row, unlike :meth:`chat`.
+        """
+        client = self._get_client()
+        model_to_use = model or self.settings.GROQ_MODEL
+
+        try:
+            completion = client.chat.completions.create(
+                model=model_to_use,
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        except Exception as e:
+            raise self._handle_groq_exception(e)
+
+        return (completion.choices[0].message.content or "").strip()
+
     def test_completion(self, request: AITestRequest) -> AITestResponse:
         """Synchronous/direct completion for health verification and tests (preserves /api/ai/test)."""
         client = self._get_client()

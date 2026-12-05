@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, get_current_user
 from app.core.config import get_settings
-from app.core.limiter import conditional_limiter
+from app.core.limiter import limiter
 from app.models.user import User
 from app.services.ai_service import ai_service
 from app.schemas.ai import AIChatRequest, AIChatResponse, AITestRequest, AITestResponse
@@ -19,7 +19,7 @@ def test_ai_completion(request: AITestRequest):
 
 
 @router.post("/chat", response_model=AIChatResponse)
-@conditional_limiter.limit(settings.RATELIMIT_AI_CHAT)
+@limiter.limit(settings.RATELIMIT_AI_CHAT)
 async def chat_with_chief_of_staff(
     request: Request,
     request_data: AIChatRequest,

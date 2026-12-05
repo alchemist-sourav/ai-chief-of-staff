@@ -21,7 +21,7 @@ from app.models.user import User
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import create_access_token, hash_password
-from app.core.limiter import limiter, conditional_limiter, sync_limiter_state
+from app.core.limiter import limiter
 from app.main import app
 
 # Prevent Windows ProactorEventLoop self-pipe race condition with aiosqlite threads
@@ -50,12 +50,8 @@ async def setup_test_db():
     so that rate-limit counters do not leak between tests.
     """
     limiter.enabled = True
-    sync_limiter_state()
     # Reset SlowAPI in-memory storage so rate-limit counters do not leak across tests.
-    # Both the module-level limiter and the conditional_limiter's internal limiter
-    # are separate Limiter instances with independent storage; reset both.
-    for _limiter in (limiter, conditional_limiter._limiter):
-        _limiter.reset()
+    limiter.reset()
     # Clear the cached Settings instance before every test so each test recomputes
     # configuration from the current (monkeypatch-restored) environment. Tests that
     # monkeypatch env vars call get_settings.cache_clear() themselves, but monkeypatch

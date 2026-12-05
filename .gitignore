@@ -55,6 +55,7 @@ frontend/playwright/.cache/
 *.sqlite
 *.sqlite3
 *.bak
+*.db.backup
 *_backup_*.db
 
 # IDE and operating system

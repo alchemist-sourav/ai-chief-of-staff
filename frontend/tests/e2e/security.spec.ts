@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { generateTestEmail, registerUser, loginUser, logoutUser, createTask, createMemory, selectRadixOption } from './helpers';
+import { generateTestEmail, registerUser, loginUser, logoutUser, createTask, createMemory, selectRadixOption, BACKEND_URL, FRONTEND_URL } from './helpers';
 
 test.describe.serial('Security', () => {
   const password = 'password123';
@@ -107,10 +107,17 @@ test.describe.serial('Security', () => {
   });
 
   test('token not sent to external domains', async ({ page }) => {
+    const allowedHosts = new Set([
+      new URL(FRONTEND_URL).host,
+      new URL(BACKEND_URL).host,
+    ]);
     let externalRequest = false;
     page.on('request', request => {
       const url = request.url();
-      if (!url.includes('localhost:3000') && !url.includes('localhost:8000')) {
+      if (!url.startsWith('http://') && !url.startsWith('https://')) {
+        return;
+      }
+      if (!allowedHosts.has(new URL(url).host)) {
         externalRequest = true;
       }
     });

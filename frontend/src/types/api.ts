@@ -147,6 +147,7 @@ export interface AgentChatResponse {
   pending_approval_id?: string;
   execution_steps: AgentStepLog[];
   usage?: Record<string, unknown>;
+  memories_used: string[];
 }
 
 export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'EXECUTING' | 'EXECUTED' | 'REJECTED' | 'FAILED';
@@ -228,21 +229,6 @@ export interface N8NStatusResponse {
   workflows: N8NWorkflowInfo[];
 }
 
-export interface TriggerN8NWorkflowRequest {
-  input?: Record<string, unknown>;
-  reason?: string;
-}
-
-export interface TriggerN8NWorkflowResponse {
-  request_id: string;
-  action_type: string;
-  summary: string;
-  status: string;
-  workflow_id: string;
-  workflow_name: string;
-  created_at: string;
-}
-
 export interface AutomationHistoryItem {
   request_id: string;
   workflow_id: string;
@@ -262,17 +248,6 @@ export interface AutomationHistoryResponse {
   page: number;
   page_size: number;
 }
-
-export type AutomationExecutionStatus =
-  | 'PENDING'
-  | 'APPROVED'
-  | 'EXECUTING'
-  | 'EXECUTED'
-  | 'REJECTED'
-  | 'FAILED'
-  | 'ACCEPTED'
-  | 'COMPLETED'
-  | 'UNKNOWN';
 
 // ============================================================================
 // Gmail OAuth Types
@@ -305,26 +280,6 @@ export interface GmailSendRequestResponse {
   summary: string;
   status: string;
   created_at: string;
-}
-
-// ============================================================================
-// n8n Workflow Proposal Types
-// ============================================================================
-
-export interface GenerateProposalRequest {
-  workflow_id: string;
-  natural_instruction?: string;
-  input?: Record<string, unknown>;
-  reason?: string;
-}
-
-export interface GenerateProposalResponse {
-  workflow_id: string;
-  workflow_name: string;
-  natural_instruction: string;
-  structured_payload: Record<string, unknown>;
-  human_readable_summary: string;
-  payload_hash: string;
 }
 
 // ============================================================================
@@ -394,7 +349,7 @@ export interface EmailDraft {
   body: string;
   body_html?: string;
   approval_id?: string;
-  status: 'draft' | 'approved' | 'sent' | 'failed';
+  status: 'draft' | 'approved' | 'sent' | 'failed' | 'send_unknown';
   created_at: string;
   updated_at: string;
 }

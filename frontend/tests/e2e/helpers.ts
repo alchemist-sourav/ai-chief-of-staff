@@ -1,5 +1,15 @@
 import { Page, expect } from '@playwright/test';
 
+/**
+ * Centralized service origins for E2E tests.
+ *
+ * Override without editing tests:
+ *   E2E_BACKEND_URL=http://127.0.0.1:8000
+ *   E2E_FRONTEND_URL=http://localhost:3000
+ */
+export const BACKEND_URL = (process.env.E2E_BACKEND_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+export const FRONTEND_URL = (process.env.E2E_FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '');
+
 export function generateTestEmail(): string {
   return `test_${Date.now()}_${Math.random().toString(36).substring(7)}@example.com`;
 }
@@ -333,8 +343,9 @@ export async function waitForChatResponse(page: Page, timeout = 30000) {
  * @param timeout - Timeout in milliseconds
  */
 export async function waitForAgentResponse(page: Page, timeout = 60000) {
-  await page.waitForFunction(
-    () => document.querySelectorAll('[class*="bg-primary"], [class*="bg-muted"]').length > 1,
-    { timeout }
-  );
+  // Wait for rendered assistant markdown, then for the in-flight spinner to clear.
+  // Counting generic bg-primary/bg-muted nodes is unreliable because avatars and
+  // typing indicators share those classes.
+  await page.waitForSelector('[data-testid="chat-markdown"]', { state: 'visible', timeout });
+  await page.waitForSelector('.animate-spin', { state: 'detached', timeout }).catch(() => undefined);
 }

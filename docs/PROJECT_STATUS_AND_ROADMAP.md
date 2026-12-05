@@ -12,7 +12,7 @@
 7. Explicit approval before sending through the same user's Gmail.
 8. n8n scheduled orchestration calling FastAPI.
 
-Generic natural-language workflow triggering is secondary and must not replace Gmail intelligence.
+Generic natural-language n8n workflow triggering was removed; only read-only automation status/history remains. Gmail intelligence is unaffected.
 
 ## Status policy
 - **Verified implemented:** source exists and relevant tests/runtime checks were actually run.

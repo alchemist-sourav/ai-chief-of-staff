@@ -2,6 +2,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Set
+from googleapiclient.errors import HttpError
 from sqlalchemy import select, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,8 +10,7 @@ from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonic
 from app.models.task import Task
 from app.schemas.approval import ApprovalExecutionResult
 from app.services.task_service import TaskService
-from app.services.gmail_service import GmailService
-from app.services.n8n_service import N8NService
+from app.services.gmail_service import GmailSendOutcomeUnknownError, GmailService
 
 logger = logging.getLogger("ai_chief_of_staff.approval_service")
 
@@ -22,8 +22,21 @@ ALLOWED_ACTION_TYPES: Set[str] = {
     "DRAFT_EMAIL",
     "SCHEDULE_EVENT",
     "EXTERNAL_API_CALL",
+}
+
+# Action types that were removed from the system. Historical approval rows may
+# still reference them; those records are retained for audit only and must
+# never be approved, rejected, recovered, retried, or executed.
+RETIRED_ACTION_TYPES: Set[str] = {
     "TRIGGER_N8N_WORKFLOW",
 }
+
+
+def is_retired_action_type(action_type: Optional[str]) -> bool:
+    """Return True when an approval action type has been retired from the system."""
+    if not action_type:
+        return False
+    return action_type.strip().upper() in RETIRED_ACTION_TYPES
 
 
 class ApprovalError(Exception):
@@ -44,6 +57,31 @@ class InvalidStateTransitionError(ApprovalError):
 class PayloadTamperedError(ApprovalError):
     """Raised when the stored payload does not match its cryptographic hash."""
     pass
+
+
+class LegacyActionTypeError(ApprovalError):
+    """Raised when an operation is attempted on a retired/legacy action type."""
+    pass
+
+
+class AmbiguousSendOutcomeError(ApprovalError):
+    """Raised when an email send may have succeeded but cannot be confirmed.
+
+    The approval stays in EXECUTING and must be reconciled through the recovery
+    path. Callers must never retry the send automatically.
+    """
+
+    pass
+
+
+def _is_ambiguous_send_exception(exc: Exception) -> bool:
+    """Return True when an email send exception leaves delivery unconfirmed."""
+    if isinstance(exc, GmailSendOutcomeUnknownError):
+        return True
+    if isinstance(exc, HttpError):
+        status_code = getattr(exc.resp, "status", None)
+        return status_code is None or status_code >= 500 or status_code == 408
+    return isinstance(exc, (TimeoutError, ConnectionError, OSError))
 
 
 class ApprovalService:
@@ -128,6 +166,11 @@ class ApprovalService:
         if not approval:
             raise ApprovalNotFoundError(f"Approval request '{request_id}' not found.")
 
+        if is_retired_action_type(approval.action_type):
+            raise LegacyActionTypeError(
+                f"Action type '{approval.action_type}' has been retired and cannot be approved."
+            )
+
         if approval.status != ApprovalStatus.PENDING.value:
             raise InvalidStateTransitionError(
                 f"Cannot approve request '{request_id}' in '{approval.status}' status. Must be 'PENDING'."
@@ -154,6 +197,11 @@ class ApprovalService:
         approval = await ApprovalService.get_request(session, user_id, request_id)
         if not approval:
             raise ApprovalNotFoundError(f"Approval request '{request_id}' not found.")
+
+        if is_retired_action_type(approval.action_type):
+            raise LegacyActionTypeError(
+                f"Action type '{approval.action_type}' has been retired and cannot be rejected."
+            )
 
         if approval.status != ApprovalStatus.PENDING.value:
             raise InvalidStateTransitionError(
@@ -190,6 +238,12 @@ class ApprovalService:
         if not approval:
             raise ApprovalNotFoundError(f"Approval request '{request_id}' not found.")
 
+        # Retired action types can never be executed, regardless of status.
+        if is_retired_action_type(approval.action_type):
+            raise LegacyActionTypeError(
+                f"Action type '{approval.action_type}' has been retired and cannot be executed."
+            )
+
         # State transition validation
         if approval.status == ApprovalStatus.EXECUTED.value:
             raise InvalidStateTransitionError(f"Approval request '{request_id}' has already been executed.")
@@ -223,6 +277,8 @@ class ApprovalService:
         await session.refresh(approval)
 
         # 3. Dispatch to explicit action handler
+        handler_succeeded = False
+        result_status = None
         try:
             if approval.action_type == "DELETE_TASK":
                 result = await ApprovalService._handle_delete_task(session, user_id, approval)
@@ -230,14 +286,45 @@ class ApprovalService:
                 result = await ApprovalService._handle_send_email(session, user_id, approval)
             elif approval.action_type == "DRAFT_EMAIL":
                 result = await ApprovalService._handle_create_draft(session, user_id, approval)
-            elif approval.action_type == "TRIGGER_N8N_WORKFLOW":
-                result = await ApprovalService._handle_trigger_n8n_workflow(session, user_id, approval)
             elif approval.action_type in ["PROPOSE_EXTERNAL_ACTION", "SCHEDULE_EVENT", "EXTERNAL_API_CALL"]:
                 result = await ApprovalService._handle_external_action(session, user_id, approval)
             else:
                 raise ApprovalError(f"Unsupported action type: {approval.action_type}")
 
+            handler_succeeded = True
+
             # 4. Success transition: EXECUTING -> EXECUTED
+            # Determine outcome from the handler result before committing a
+            # success state. A confirmed FAILED execution (e.g., n8n webhook
+            # rejected with HTTP 404) must never be marked EXECUTED.
+            if isinstance(result, dict):
+                result_status = str(result.get("status") or "").upper()
+
+            if result_status == ApprovalStatus.FAILED.value:
+                # Execution confirmed failed: transition EXECUTING -> FAILED.
+                approval.status = ApprovalStatus.FAILED.value
+                approval.executed_at = datetime.now(timezone.utc)
+                approval.execution_result = result
+                approval.error_message = (
+                    result.get("message")
+                    or result.get("error_message")
+                    or "Action execution failed."
+                )
+                await session.commit()
+                await session.refresh(approval)
+
+                logger.warning(
+                    f"Approval request {request_id} executed with failure status '{result_status}'."
+                )
+                return ApprovalExecutionResult(
+                    request_id=approval.id,
+                    action_type=approval.action_type,
+                    status=ApprovalStatus.FAILED,
+                    executed_at=approval.executed_at,
+                    result_data=result,
+                    error_message=approval.error_message,
+                )
+
             approval.status = ApprovalStatus.EXECUTED.value
             approval.executed_at = datetime.now(timezone.utc)
             approval.execution_result = result
@@ -252,9 +339,26 @@ class ApprovalService:
                 status=ApprovalStatus.EXECUTED,
                 executed_at=approval.executed_at,
                 result_data=result,
+                error_message=None,
             )
 
         except Exception as e:
+            # A send that may already have reached Gmail must not be labelled a
+            # confirmed failure, and it must not be retried. Leave the approval
+            # in EXECUTING so the recovery path can reconcile it safely.
+            send_outcome_unknown = approval.action_type == "SEND_EMAIL" and (
+                _is_ambiguous_send_exception(e)
+                or (handler_succeeded and result_status != ApprovalStatus.FAILED.value)
+            )
+            if send_outcome_unknown:
+                logger.error(
+                    f"Ambiguous SEND_EMAIL outcome for approval request {request_id}: {e}"
+                )
+                await session.rollback()
+                raise AmbiguousSendOutcomeError(
+                    "Email send outcome is unknown; the operation was not retried."
+                ) from e
+
             # 5. Failure transition: EXECUTING -> FAILED
             logger.error(f"Execution failed for approval request {request_id}: {e}")
             approval.status = ApprovalStatus.FAILED.value
@@ -470,68 +574,6 @@ class ApprovalService:
             "subject": subject,
             "message": "Email draft approved and ready for sending. Use the send approval to send it.",
         }
-
-    @staticmethod
-    async def _handle_trigger_n8n_workflow(
-        session: AsyncSession,
-        user_id: str,
-        approval: ApprovalRequest,
-    ) -> Dict[str, Any]:
-        """Guarded handler for TRIGGER_N8N_WORKFLOW.
-
-        Invokes the n8n service to trigger the configured workflow webhook.
-        Validates the workflow identifier against the current allowlist,
-        validates the proposed payload, and records the normalized execution
-        response. Distinguishes webhook acceptance from confirmed completion.
-        """
-        proposed_payload = approval.proposed_payload or {}
-        workflow_id = proposed_payload.get("workflow_id")
-        input_data = proposed_payload.get("input")
-        reason = proposed_payload.get("reason")
-
-        if not workflow_id:
-            raise ValueError("n8n workflow payload missing required 'workflow_id'.")
-
-        if not isinstance(input_data, dict):
-            input_data = {}
-
-        n8n_service = N8NService()
-
-        try:
-            execution_result = await n8n_service.trigger_workflow(
-                workflow_id=workflow_id,
-                input_data=input_data,
-                request_id=approval.id,
-                user_id=user_id,
-                reason=reason,
-            )
-        except Exception as e:
-            # Configuration errors or unexpected failures are recorded as FAILED.
-            logger.error(f"n8n workflow execution failed for approval {approval.id}: {e}")
-            raise ValueError(str(e))
-
-        # Normalize the n8n execution result into the approval record.
-        result_data = {
-            "workflow_id": execution_result.workflow_id,
-            "status": execution_result.status,
-            "message": execution_result.message,
-            "http_status": execution_result.http_status,
-            "request_id": execution_result.request_id,
-        }
-
-        # Include non-sensitive data from the n8n response.
-        if execution_result.data:
-            result_data["n8n_response"] = execution_result.data
-
-        if execution_result.error_message:
-            result_data["error_message"] = execution_result.error_message
-
-        logger.info(
-            f"n8n workflow '{workflow_id}' triggered for approval {approval.id}: "
-            f"status={execution_result.status}"
-        )
-
-        return result_data
 
     @staticmethod
     async def _handle_external_action(

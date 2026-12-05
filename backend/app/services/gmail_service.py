@@ -33,6 +33,34 @@ settings = get_settings()
 logger = logging.getLogger("ai_chief_of_staff.gmail_service")
 
 
+def _safe_oauth_error_code(response: Any) -> str:
+    """Extract only a short, known-safe OAuth error code from a provider response.
+
+    Never return the raw response body: Google error bodies can include
+    descriptive text and, in edge cases, sensitive request context. Only the
+    top-level ``error`` code (e.g. ``invalid_grant``) is safe to log.
+    """
+    try:
+        body = response.json()
+    except Exception:
+        return "unknown"
+    if isinstance(body, dict):
+        code = body.get("error")
+        if isinstance(code, str) and code:
+            return code[:64]
+    return "unknown"
+
+
+class GmailSendOutcomeUnknownError(Exception):
+    """Raised when Gmail may have accepted a send but its outcome is unconfirmed.
+
+    Callers must not retry automatically: the message may already have been
+    delivered, and a retry could send a duplicate.
+    """
+
+    pass
+
+
 # Maximum number of emails to process in a single sync batch
 SYNC_BATCH_SIZE = 50
 
@@ -160,7 +188,11 @@ class GmailService:
         async with httpx.AsyncClient() as client:
             token_response = await client.post(token_url, data=payload)
             if token_response.status_code != 200:
-                logger.error(f"Token refresh failed: {token_response.text}")
+                logger.error(
+                    "Token refresh failed: status=%s error=%s",
+                    token_response.status_code,
+                    _safe_oauth_error_code(token_response),
+                )
                 return None
 
         return token_response.json()
@@ -621,7 +653,8 @@ class GmailService:
                     )
 
         try:
-            # Create Gmail message
+            # Create Gmail message. Building the MIME message is local and
+            # deterministic, so a failure here is a confirmed non-send.
             message_str = self._create_message(
                 sender=user.email,
                 to=recipient,
@@ -629,7 +662,14 @@ class GmailService:
                 body=body,
                 body_html=body_html,
             )
+        except Exception as e:
+            logger.error(f"Failed to build email message for user {user.id}: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Failed to build the email message.",
+            ) from e
 
+        try:
             # Send via Gmail API. message_str is already base64url-encoded by
             # _create_message(); do not re-encode it, otherwise Gmail would see
             # base64 text instead of a MIME message and cannot parse the To header.
@@ -638,17 +678,20 @@ class GmailService:
                 body={"raw": message_str},
             ).execute()
 
-            logger.info(f"Email sent successfully via Gmail API for user {user.id}: {send_response.get('id')}")
-            return {
-                "id": send_response.get("id"),
-                "thread_id": send_response.get("threadId"),
-                "message": "Email sent successfully",
-            }
-
         except HttpError as e:
+            resp_status = getattr(e.resp, "status", None)
             logger.error(f"Gmail API error sending email for user {user.id}: {e}")
+
+            # A 5xx (or a missing status) may mean Gmail accepted the request
+            # but failed to return the result. Treat those as ambiguous. 4xx
+            # responses are confirmed rejections and safe to report as failed.
+            if resp_status is None or resp_status >= 500 or resp_status == 408:
+                raise GmailSendOutcomeUnknownError(
+                    "Gmail did not confirm whether the email was accepted."
+                ) from e
+
             error_detail = str(e)
-            if e.resp and e.resp.status == 403:
+            if resp_status == 403:
                 error_detail = "Permission denied: The user does not have permission to send email. "
                 error_detail += "This may be due to quota limits, disabled Gmail API, "
                 error_detail += "or the account being in a restricted state."
@@ -658,8 +701,25 @@ class GmailService:
                 detail=f"Failed to send email via Gmail API: {error_detail}",
             )
         except Exception as e:
+            # Network timeouts, connection resets, and unexpected transport
+            # errors leave the send outcome unknown. Never retry automatically.
             logger.error(f"Unexpected error sending email for user {user.id}: {e}")
-            raise
+            raise GmailSendOutcomeUnknownError(
+                "Gmail send outcome could not be confirmed."
+            ) from e
+
+        if not isinstance(send_response, dict) or not send_response.get("id"):
+            logger.error(f"Gmail returned no message id for user {user.id}")
+            raise GmailSendOutcomeUnknownError(
+                "Gmail returned no message id; send outcome could not be confirmed."
+            )
+
+        logger.info(f"Email sent successfully via Gmail API for user {user.id}: {send_response.get('id')}")
+        return {
+            "id": send_response.get("id"),
+            "thread_id": send_response.get("threadId"),
+            "message": "Email sent successfully",
+        }
 
     @staticmethod
     def _create_message(sender: str, to: str, subject: str, body: str, body_html: Optional[str] = None) -> str:

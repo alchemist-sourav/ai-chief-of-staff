@@ -1,7 +1,7 @@
 'use client';
 
 import { useAuth } from '@/lib/auth';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -275,6 +275,12 @@ export function GmailIntelligenceContent() {
   const [draftError, setDraftError] = useState<string | null>(null);
   const [isDraftSending, setIsDraftSending] = useState(false);
 
+  // In-flight tracking for "View Full Email" requests. Uses a Set of email
+  // IDs currently being fetched, plus a request ID marker for stale response
+  // handling when switching emails.
+  const viewEmailRequestIdRef = useRef<string | null>(null);
+  const inFlightEmailsRef = useRef<Set<string>>(new Set());
+
   // Olostep enrichment state (optional, user-initiated web research)
   const [enrichment, setEnrichment] = useState<OlostepEnrichResult | null>(null);
   const [isEnriching, setIsEnriching] = useState(false);
@@ -326,6 +332,15 @@ export function GmailIntelligenceContent() {
     fetchSyncStatus();
   }, [authLoading, user, router, fetchEmails, fetchSyncStatus]);
 
+  useEffect(() => {
+    if (!selectedEmail) {
+      inFlightEmailsRef.current.clear();
+      setFullEmailData(null);
+      setFullEmailError(null);
+      setFullEmailLoading(false);
+    }
+  }, [selectedEmail]);
+
   const handleSync = async () => {
     setIsSyncing(true);
     try {
@@ -345,34 +360,70 @@ export function GmailIntelligenceContent() {
   };
 
   const handleViewEmail = async (email: any) => {
+    const requestId = email.id;
+
+    // Reuse already-loaded data for this email — no fetch needed.
+    if (fullEmailData?.id === requestId) {
+      setSelectedEmail((prev) => prev || { email, classification: classifications[email.id] });
+      setFullEmailLoading(false);
+      setFullEmailError(null);
+      return;
+    }
+
+    // Deduplicate same-email requests while one is in flight.
+    if (inFlightEmailsRef.current.has(requestId)) return;
+
+    inFlightEmailsRef.current.add(requestId);
+    viewEmailRequestIdRef.current = requestId;
+
     const classification = classifications[email.id];
     setSelectedEmail({ email, classification });
     setFullEmailLoading(true);
     setFullEmailError(null);
     setFullEmailData(null);
+
     try {
       const fullEmail = await api.getEmail(email.id);
-      setFullEmailData({
-        id: fullEmail.id,
-        thread_id: fullEmail.thread_id,
-        subject: fullEmail.subject,
-        sender: fullEmail.sender,
-        recipient: fullEmail.recipient,
-        date: fullEmail.date,
-        date_raw: fullEmail.date_raw,
-        body: fullEmail.body,
-        body_html: fullEmail.body_html,
-        labels: fullEmail.labels,
-        snippet: fullEmail.snippet,
-      });
+
+      // Discard stale responses: if a newer email was selected while this
+      // request was in flight, do not overwrite the newer data.
+      if (viewEmailRequestIdRef.current === requestId) {
+        setFullEmailData({
+          id: fullEmail.id,
+          thread_id: fullEmail.thread_id,
+          subject: fullEmail.subject,
+          sender: fullEmail.sender,
+          recipient: fullEmail.recipient,
+          date: fullEmail.date,
+          date_raw: fullEmail.date_raw,
+          body: fullEmail.body,
+          body_html: fullEmail.body_html,
+          labels: fullEmail.labels,
+          snippet: fullEmail.snippet,
+        });
+      }
     } catch (error: any) {
-      console.error('Failed to fetch full email:', error);
-      setFullEmailError(
-        error?.response?.data?.detail || 'Failed to load full email content.'
-      );
+      // Only surface errors for the current request, not stale ones.
+      if (viewEmailRequestIdRef.current === requestId) {
+        console.error('Failed to fetch full email:', error);
+        setFullEmailError(
+          error?.response?.data?.detail || 'Failed to load full email content.'
+        );
+      }
     } finally {
-      setFullEmailLoading(false);
+      inFlightEmailsRef.current.delete(requestId);
+      if (viewEmailRequestIdRef.current === requestId) {
+        setFullEmailLoading(false);
+      }
     }
+  };
+
+  const handleOpenEmailDialog = (email: any) => {
+    const classification = classifications[email.id];
+    setSelectedEmail({ email, classification });
+    setFullEmailData(null);
+    setFullEmailError(null);
+    setFullEmailLoading(false);
   };
 
   const handleGenerateDraft = async (email: any, classification: any) => {
@@ -450,6 +501,8 @@ export function GmailIntelligenceContent() {
         error?.response?.data?.detail || 'Failed to send draft. Please try again.'
       );
       toast.error('Failed to send draft');
+      // Reflect the ambiguous backend outcome locally; never auto-resend.
+      setDraftData((prev: any) => (prev ? { ...prev, status: 'send_unknown' as const } : null));
     } finally {
       setIsDraftSending(false);
     }
@@ -636,7 +689,7 @@ export function GmailIntelligenceContent() {
       )}
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="grid w-full grid-cols-4 h-auto">
+        <TabsList className="grid w-full grid-cols-2 sm:grid-cols-4 h-auto">
           <TabsTrigger value="important">
             <svg className="mr-2 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
@@ -668,7 +721,7 @@ export function GmailIntelligenceContent() {
             filteredEmails={filteredEmails}
             classifications={classifications}
             isLoading={isLoading}
-            handleViewEmail={handleViewEmail}
+            handleViewEmail={handleOpenEmailDialog}
             handleGenerateDraft={handleGenerateDraft}
             isDraftLoading={isDraftLoading}
           />
@@ -679,7 +732,7 @@ export function GmailIntelligenceContent() {
             filteredEmails={filteredEmails}
             classifications={classifications}
             isLoading={isLoading}
-            handleViewEmail={handleViewEmail}
+            handleViewEmail={handleOpenEmailDialog}
             handleGenerateDraft={handleGenerateDraft}
             isDraftLoading={isDraftLoading}
           />
@@ -690,7 +743,7 @@ export function GmailIntelligenceContent() {
             filteredEmails={filteredEmails}
             classifications={classifications}
             isLoading={isLoading}
-            handleViewEmail={handleViewEmail}
+            handleViewEmail={handleOpenEmailDialog}
           />
         </TabsContent>
 
@@ -699,7 +752,7 @@ export function GmailIntelligenceContent() {
             filteredEmails={filteredEmails}
             classifications={classifications}
             isLoading={isLoading}
-            handleViewEmail={handleViewEmail}
+            handleViewEmail={handleOpenEmailDialog}
             hasReplyRequired={(c: any) => c?.reply_required}
           />
         </TabsContent>
@@ -852,7 +905,7 @@ export function GmailIntelligenceContent() {
                     </svg>
                     Generate Draft Reply
                   </Button>
-                  <Button variant="outline" onClick={() => handleViewEmail(selectedEmail.email)}>
+                  <Button variant="outline" disabled={fullEmailLoading} onClick={() => handleViewEmail(selectedEmail.email)}>
                     <svg className="mr-2 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.058-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
@@ -967,7 +1020,7 @@ export function GmailIntelligenceContent() {
                     )}
                   </button>
                 ) : (
-                  <button type="button" className="inline-flex items-center justify-center rounded-md text-sm font-medium ring-offset-background transition-colors hover:bg-destructive/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-destructive text-destructive-foreground hover:bg-destructive/90 h-10 px-4 py-2" disabled={isDraftSending} onClick={handleSendDraft}>
+                  <button type="button" className="inline-flex items-center justify-center rounded-md text-sm font-medium ring-offset-background transition-colors hover:bg-destructive/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-destructive text-destructive-foreground hover:bg-destructive/90 h-10 px-4 py-2" disabled={isDraftSending || draftData?.status === 'send_unknown'} onClick={handleSendDraft}>
                     {isDraftSending ? (
                       <>
                         <svg className="mr-2 h-4 w-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -976,6 +1029,8 @@ export function GmailIntelligenceContent() {
                         </svg>
                         Sending...
                       </>
+                    ) : draftData?.status === 'send_unknown' ? (
+                      'Send outcome unknown'
                     ) : (
                       'Send Approved Draft'
                     )}

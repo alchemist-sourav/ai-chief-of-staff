@@ -6,18 +6,22 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status, Header
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 
 from app.api.deps import get_current_user, get_db
 from app.core.config import get_settings
-from app.core.limiter import conditional_limiter
+from app.core.limiter import limiter
 from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonical_payload_hash
-from app.models.email import Email, EmailClassification
+from app.models.email import Email, EmailClassification, EmailDraft
 from app.models.user import User
 from app.services.gmail_intelligence import gmail_intelligence
-from app.services.approval_service import ApprovalService, ApprovalNotFoundError
+from app.services.approval_service import (
+    AmbiguousSendOutcomeError,
+    ApprovalService,
+    ApprovalNotFoundError,
+)
 from app.services.gmail_service import GmailService
 from app.services.tools.draft_email_tool import DraftEmailTool
 from app.schemas.approval import ApprovalRequestCreate
@@ -57,6 +61,59 @@ def _cache_response(request_id: str, response: Dict[str, Any]) -> None:
     logger.debug(f"Caching response for request_id: {request_id}")
     _idempotency_cache[request_id] = (time.time(), response)
     logger.debug(f"Cache size after caching: {len(_idempotency_cache)}")
+
+
+async def _force_draft_status(
+    session: AsyncSession,
+    draft: EmailDraft,
+    new_status: str,
+    message_id: Optional[str] = None,
+) -> None:
+    """Atomically reset a post-claim draft status after rollback-safe failure.
+
+    The request session may already be rolled back by the failing approval
+    execution; roll it back again to be safe, then persist the terminal status
+    on the loaded draft object. Never auto-retries a send. If recovery later
+    finds durable completion evidence, it may move the draft to "sent";
+    otherwise it stays failed or "send_unknown" until explicitly reconciled.
+    """
+    try:
+        await session.rollback()
+    except Exception:
+        pass
+    draft.status = new_status
+    if message_id is not None:
+        draft.message_id = message_id
+    await session.commit()
+    await session.refresh(draft)
+
+
+async def _find_send_approval_for_draft(
+    session: AsyncSession,
+    user_id: str,
+    draft_id: str,
+) -> Optional[ApprovalRequest]:
+    """Find the latest SEND_EMAIL approval linked to a draft via its payload."""
+    stmt = (
+        select(ApprovalRequest)
+        .where(
+            and_(
+                ApprovalRequest.user_id == user_id,
+                ApprovalRequest.action_type == "SEND_EMAIL",
+            )
+        )
+        .order_by(ApprovalRequest.created_at.desc())
+        .limit(100)
+    )
+    result = await session.execute(stmt)
+    for approval in result.scalars():
+        payload = approval.proposed_payload or {}
+        params = payload.get("parameters")
+        if not isinstance(params, dict):
+            params = payload
+        if params.get("draft_id") == draft_id:
+            return approval
+    return None
 
 
 def verify_n8n_service_key(authorization: str = Header(None)) -> bool:
@@ -155,7 +212,7 @@ async def gmail_debug_headers(
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_recent_emails(
     request: Request,
     max_results: int = Query(10, ge=1, le=50, description="Maximum number of emails to retrieve (default: 10)"),
@@ -244,7 +301,7 @@ async def gmail_sync_status(
     summary="Synchronize and classify Gmail messages",
     description="Incrementally sync the authenticated user's Gmail messages, then classify newly available messages.",
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_sync(
     request: Request,
     current_user: User = Depends(get_current_user),
@@ -299,7 +356,7 @@ async def gmail_sync(
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_synced_emails(
     request: Request,
     limit: int = Query(50, ge=1, le=200, description="Maximum number of emails to return"),
@@ -307,11 +364,28 @@ async def gmail_synced_emails(
     session: AsyncSession = Depends(get_db),
 ):
     """List synced emails (from the database) with their stored classifications."""
-    from sqlalchemy import select
-    from app.models.email import Email, EmailClassification
-
+    # Select only the columns required by SyncedEmail. In particular, do not
+    # load the potentially large body/body_html TEXT columns, which are never
+    # returned by this summary endpoint.
     stmt = (
-        select(Email, EmailClassification)
+        select(
+            Email.id.label("email_id"),
+            Email.gmail_thread_id.label("gmail_thread_id"),
+            Email.subject.label("subject"),
+            Email.sender.label("sender"),
+            Email.recipients.label("recipients"),
+            Email.received_at.label("received_at"),
+            Email.snippet.label("snippet"),
+            Email.labels.label("labels"),
+            EmailClassification.category.label("classification_category"),
+            EmailClassification.confidence.label("classification_confidence"),
+            EmailClassification.reason.label("classification_reason"),
+            EmailClassification.summary.label("classification_summary"),
+            EmailClassification.action_items.label("classification_action_items"),
+            EmailClassification.deadlines.label("classification_deadlines"),
+            EmailClassification.suggested_action.label("classification_suggested_action"),
+            EmailClassification.reply_required.label("classification_reply_required"),
+        )
         .outerjoin(EmailClassification, EmailClassification.email_id == Email.id)
         .where(Email.user_id == current_user.id)
         .order_by(Email.received_at.desc())
@@ -320,8 +394,8 @@ async def gmail_synced_emails(
     rows = (await session.execute(stmt)).all()
 
     results: List[SyncedEmail] = []
-    for email, classification in rows:
-        recipients = email.recipients
+    for row in rows:
+        recipients = row.recipients
         if isinstance(recipients, dict):
             recipient = recipients.get("to") or ", ".join(
                 str(value) for value in recipients.values() if value
@@ -332,28 +406,28 @@ async def gmail_synced_emails(
             recipient = recipients
 
         classification_summary = None
-        if classification is not None:
+        if row.classification_category is not None:
             classification_summary = EmailClassificationSummary(
-                category=classification.category,
-                confidence=classification.confidence,
-                reason=classification.reason,
-                summary=classification.summary,
-                action_items=classification.action_items,
-                deadlines=classification.deadlines,
-                suggested_action=classification.suggested_action,
-                reply_required=classification.reply_required,
+                category=row.classification_category,
+                confidence=row.classification_confidence,
+                reason=row.classification_reason,
+                summary=row.classification_summary,
+                action_items=row.classification_action_items,
+                deadlines=row.classification_deadlines,
+                suggested_action=row.classification_suggested_action,
+                reply_required=row.classification_reply_required,
             )
 
         results.append(
             SyncedEmail(
-                id=email.id,
-                thread_id=email.gmail_thread_id,
-                subject=email.subject,
-                sender=email.sender,
+                id=row.email_id,
+                thread_id=row.gmail_thread_id,
+                subject=row.subject,
+                sender=row.sender,
                 recipient=recipient,
-                date=email.received_at.isoformat() if email.received_at else None,
-                snippet=email.snippet,
-                labels=email.labels or [],
+                date=row.received_at.isoformat() if row.received_at else None,
+                snippet=row.snippet,
+                labels=row.labels or [],
                 importance="normal",
                 classification=classification_summary,
             )
@@ -376,7 +450,7 @@ async def gmail_synced_emails(
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_read_email(
     request: Request,
     email_id: str = ...,
@@ -478,7 +552,7 @@ async def gmail_read_email(
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_generate_draft(
     request: Request,
     email_id: str = ...,
@@ -577,7 +651,7 @@ async def gmail_generate_draft(
         429: {"description": "Rate limit exceeded."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_GMAIL)
+@limiter.limit(settings.RATELIMIT_GMAIL)
 async def gmail_send_draft(
     request: Request,
     draft_id: str = ...,
@@ -597,9 +671,7 @@ async def gmail_send_draft(
     Returns:
         Send result including Gmail message ID.
     """
-    from app.models.email import EmailDraft
-
-    # 1. Verify the draft exists and belongs to the authenticated user
+    # 1. Verify the draft exists and belongs to the authenticated user.
     stmt = select(EmailDraft).where(
         and_(
             EmailDraft.id == draft_id,
@@ -614,50 +686,102 @@ async def gmail_send_draft(
             detail="Draft not found.",
         )
 
-    # 2. Check idempotency: draft already sent
+    # 2. Idempotency / state checks.
     if draft.status == "sent":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Draft has already been sent.",
         )
-
-    # 3. Verify the draft is approved
+    if draft.status == "sending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Draft is already being sent.",
+        )
     if draft.status != "approved":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Draft is not approved. Approve the draft before sending.",
         )
-
-    # 3. Verify the draft has an associated approval
     if not draft.approval_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Draft has no associated approval request.",
         )
 
-    # 4. Verify the associated approval exists and belongs to the user.
-    #    The draft's status == "approved" (checked above) is the evidence that
-    #    the draft was approved; the associated DRAFT_EMAIL approval was already
-    #    executed (EXECUTED) when the draft was approved, so we do not require
-    #    it to be APPROVED here. The actual send is authorized below by a fresh
-    #    SEND_EMAIL approval. Never claim an email was sent merely because an
-    #    approval was created.
-    from app.models.approval import ApprovalRequest
-    stmt = select(ApprovalRequest).where(
+    # 3. Bind the draft to the DRAFT_EMAIL approval the user explicitly
+    #    approved. The draft row is populated from that approved payload, so any
+    #    drift in recipient/subject/body means the content is no longer what the
+    #    user authorized and must not be sent.
+    approval_stmt = select(ApprovalRequest).where(
         and_(
             ApprovalRequest.id == draft.approval_id,
             ApprovalRequest.user_id == current_user.id,
         )
     )
-    result = await session.execute(stmt)
-    approval = result.scalar_one_or_none()
+    approval = (await session.execute(approval_stmt)).scalar_one_or_none()
     if not approval:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Associated approval request not found.",
         )
+    if approval.action_type != "DRAFT_EMAIL":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Draft is not linked to an approved draft request.",
+        )
+    if approval.status != ApprovalStatus.EXECUTED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Draft approval has not completed. Re-approve the draft before sending.",
+        )
+    if approval.payload_hash != compute_canonical_payload_hash(approval.proposed_payload or {}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Approved draft payload failed integrity verification.",
+        )
+    approved_payload = approval.proposed_payload or {}
+    approved_params = approved_payload.get("parameters")
+    if not isinstance(approved_params, dict):
+        approved_params = approved_payload
+    approved_recipient = approved_params.get("recipient") or approved_params.get("to")
+    approved_subject = approved_params.get("subject")
+    approved_body = approved_params.get("body")
+    approved_body_html = approved_params.get("body_html")
+    if (
+        draft.recipient != approved_recipient
+        or draft.subject != approved_subject
+        or draft.body != approved_body
+        or (draft.body_html or None) != (approved_body_html or None)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Draft content no longer matches the approved content.",
+        )
 
-    # 5. Create a SEND_EMAIL approval request for the actual send
+    # 4. Atomically claim the draft for sending. This compare-and-set is the
+    #    concurrency guard: only one request can move approved -> sending, so
+    #    two simultaneous send requests can never both call Gmail.
+    claim = await session.execute(
+        sa_update(EmailDraft)
+        .where(
+            and_(
+                EmailDraft.id == draft_id,
+                EmailDraft.user_id == current_user.id,
+                EmailDraft.status == "approved",
+            )
+        )
+        .values(status="sending")
+    )
+    await session.commit()
+    if claim.rowcount != 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Draft is already being sent or has been sent.",
+        )
+
+    # 5. Create a SEND_EMAIL approval request from the approved draft content.
+    #    All post-claim work is wrapped below so an exception cannot leave the
+    #    draft stranded in "sending" without a recovery path.
     send_payload = {
         "action_type": "SEND_EMAIL",
         "recipient": draft.recipient,
@@ -679,61 +803,221 @@ async def gmail_send_draft(
     session.add(send_approval)
     await session.flush()
 
-    # 7. Execute the SEND_EMAIL approval (APPROVED -> EXECUTING -> EXECUTED)
+    execution = None
     try:
-        # First approve the send approval
+        # Authorize the send, then execute it (APPROVED -> EXECUTING -> EXECUTED).
         await ApprovalService.approve_request(
             session=session,
             user_id=current_user.id,
             request_id=send_approval.id,
         )
 
-        # Then execute it (APPROVED -> EXECUTING -> EXECUTED)
-        result = await ApprovalService.execute_approved_action(
+        execution = await ApprovalService.execute_approved_action(
             session=session,
             user_id=current_user.id,
             request_id=send_approval.id,
         )
-
-        if result.status.value == "FAILED":
-            # Update draft status to failed
-            draft.status = "failed"
-            await session.commit()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Failed to send email: {result.error_message}",
-            )
-
+    except AmbiguousSendOutcomeError as e:
+        # Gmail may already have delivered the message. Mark the draft
+        # "send_unknown" so it is reconciled manually and never auto-retried.
+        logger.error(f"Ambiguous send outcome for draft {draft_id}: {e}")
+        await _force_draft_status(session, draft, "send_unknown")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Email send outcome is unknown. The draft was not retried; use the draft recovery endpoint to reconcile it.",
+        )
     except ApprovalNotFoundError:
+        logger.error(f"Send approval not found for draft {draft_id}")
+        await _force_draft_status(session, draft, "failed")
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Send approval request not found.",
         )
+    except HTTPException:
+        logger.error(f"Send HTTP failure after claim for draft {draft_id}")
+        await _force_draft_status(session, draft, "failed")
+        raise
     except Exception as e:
         logger.error(f"Send draft failed for draft {draft_id}: {e}")
-        draft.status = "failed"
-        await session.commit()
+        await _force_draft_status(session, draft, "failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to send draft.",
         )
 
-    # 8. Update draft status to sent and persist the Gmail message ID
+    if execution is None or execution.status.value == "FAILED":
+        detail = execution.error_message or "Failed to send draft."
+        await _force_draft_status(session, draft, "failed")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to send email: {detail}",
+        )
+
+    # 8. Update draft status to sent and persist the Gmail message ID.
+    #    If this commit fails, Gmail may already have accepted the email. Leave
+    #    the draft in "sending" and let recovery reconcile it instead of
+    #    marking it failed.
     draft.status = "sent"
-    if result.result_data and isinstance(result.result_data, dict):
-        draft.recipient = result.result_data.get("recipient", draft.recipient)
-        draft.message_id = result.result_data.get("message_id")
-    await session.commit()
-    await session.refresh(draft)
+    if execution.result_data and isinstance(execution.result_data, dict):
+        draft.recipient = execution.result_data.get("recipient", draft.recipient)
+        draft.message_id = execution.result_data.get("message_id")
+    try:
+        await session.commit()
+        await session.refresh(draft)
+    except Exception as e:
+        logger.error(f"Send succeeded for draft {draft_id} but DB commit failed: {e}")
+        try:
+            await session.rollback()
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Email was sent but the draft status could not be updated. Use the draft recovery endpoint to reconcile it.",
+        )
 
     return {
         "draft_id": draft.id,
         "status": "sent",
-        "message_id": result.result_data.get("message_id") if result.result_data else None,
-        "thread_id": result.result_data.get("thread_id") if result.result_data else None,
+        "message_id": execution.result_data.get("message_id") if execution.result_data else None,
+        "thread_id": execution.result_data.get("thread_id") if execution.result_data else None,
         "recipient": draft.recipient,
         "subject": draft.subject,
-        "sent_at": result.result_data.get("sent_at") if result.result_data else None,
+        "sent_at": execution.result_data.get("sent_at") if execution.result_data else None,
+    }
+
+
+@router.post(
+    "/drafts/{draft_id}/recover",
+    summary="Recover Stuck Draft Send",
+    description="Reconcile a draft left in sending/send_unknown after a crash or ambiguous Gmail outcome. Never resends.",
+    responses={
+        200: {"description": "Draft recovery result returned."},
+        400: {"description": "Draft is not in a recoverable state."},
+        404: {"description": "Draft not found."},
+    },
+)
+@limiter.limit(settings.RATELIMIT_GMAIL)
+async def gmail_recover_draft(
+    request: Request,
+    draft_id: str = ...,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Recover a draft stuck in sending or send_unknown without retrying.
+
+    Rules:
+    - No linked SEND_EMAIL approval: treat as a confirmed non-send -> failed.
+    - Linked approval FAILED: mark draft failed.
+    - Linked approval EXECUTED with a message_id: mark draft sent.
+    - Linked approval EXECUTING with completion evidence: mark approval EXECUTED
+      and draft sent; do not resend.
+    - Linked approval EXECUTING with no completion evidence: mark draft
+      "send_unknown"; do not retry.
+    """
+    stmt = select(EmailDraft).where(
+        and_(
+            EmailDraft.id == draft_id,
+            EmailDraft.user_id == current_user.id,
+        )
+    )
+    result = await session.execute(stmt)
+    draft = result.scalar_one_or_none()
+    if not draft:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Draft not found.",
+        )
+
+    if draft.status not in ("sending", "send_unknown"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Draft is not in a recoverable state (current: {draft.status}).",
+        )
+
+    send_approval = await _find_send_approval_for_draft(session, current_user.id, draft_id)
+    if send_approval is None:
+        # No send was ever started; this is a confirmed non-send.
+        draft.status = "failed"
+        await session.commit()
+        await session.refresh(draft)
+        return {
+            "draft_id": draft.id,
+            "status": draft.status,
+            "message_id": draft.message_id,
+            "recovered": True,
+        }
+
+    execution_result = send_approval.execution_result or {}
+    message_id = (
+        execution_result.get("message_id") if isinstance(execution_result, dict) else None
+    )
+
+    if send_approval.status == ApprovalStatus.EXECUTED.value:
+        draft.status = "sent"
+        if message_id:
+            draft.message_id = message_id
+        await session.commit()
+        await session.refresh(draft)
+        return {
+            "draft_id": draft.id,
+            "status": draft.status,
+            "message_id": draft.message_id,
+            "recovered": True,
+        }
+
+    if send_approval.status == ApprovalStatus.FAILED.value:
+        draft.status = "failed"
+        await session.commit()
+        await session.refresh(draft)
+        return {
+            "draft_id": draft.id,
+            "status": draft.status,
+            "message_id": draft.message_id,
+            "recovered": True,
+        }
+
+    if send_approval.status == ApprovalStatus.EXECUTING.value:
+        if isinstance(execution_result, dict) and (
+            execution_result.get("message_id") or execution_result.get("sent")
+        ):
+            # Completion evidence exists even though EXECUTED was never
+            # committed. Reconcile without retrying.
+            send_approval.status = ApprovalStatus.EXECUTED.value
+            send_approval.executed_at = datetime.now(timezone.utc)
+            send_approval.error_message = None
+            draft.status = "sent"
+            if message_id:
+                draft.message_id = message_id
+            await session.commit()
+            await session.refresh(draft)
+            return {
+                "draft_id": draft.id,
+                "status": draft.status,
+                "message_id": draft.message_id,
+                "recovered": True,
+            }
+
+        # Ambiguous: the Gmail call may still be in flight or may have
+        # succeeded. Do not reset to approved and do not retry.
+        draft.status = "send_unknown"
+        await session.commit()
+        await session.refresh(draft)
+        return {
+            "draft_id": draft.id,
+            "status": draft.status,
+            "message_id": draft.message_id,
+            "recovered": True,
+        }
+
+    # PENDING / APPROVED / other: execute never started, so no send occurred.
+    draft.status = "failed"
+    await session.commit()
+    await session.refresh(draft)
+    return {
+        "draft_id": draft.id,
+        "status": draft.status,
+        "message_id": draft.message_id,
+        "recovered": True,
     }
 
 

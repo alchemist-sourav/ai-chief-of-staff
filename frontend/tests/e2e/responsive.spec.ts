@@ -111,6 +111,13 @@ test.describe('Responsive viewport audit — Gmail Intelligence', () => {
       await page.goto('/gmail');
       await expect(page.getByRole('heading', { name: 'Gmail Intelligence' })).toBeVisible();
 
+      const tabList = page.getByRole('tablist');
+      await expect(tabList).toBeVisible();
+      const tabListOverflows = await tabList.evaluate(
+        (element) => element.scrollWidth > element.clientWidth + 1
+      );
+      expect(tabListOverflows).toBe(false);
+
       await assertNoHorizontalOverflow(page);
 
       if (vp <= 768) {
