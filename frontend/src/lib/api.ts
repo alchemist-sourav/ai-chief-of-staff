@@ -6,11 +6,8 @@ import type {
   GmailStatusResponse,
   N8NStatusResponse,
   N8NWorkflowInfo,
-  TriggerN8NWorkflowResponse,
   AutomationHistoryItem,
   AutomationHistoryResponse,
-  GenerateProposalRequest,
-  GenerateProposalResponse,
   EmailSummary,
   EmailFull,
   EmailClassification,
@@ -23,7 +20,7 @@ import type {
   OlostepValidateUrlResponse,
 } from '@/types/api';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000/api/v1';
 
 class ApiClient {
   private client: AxiosInstance;
@@ -222,17 +219,6 @@ class ApiClient {
     return response.data;
   }
 
-  async requestWorkflowTrigger(
-    workflowId: string,
-    data?: { input?: Record<string, unknown>; reason?: string }
-  ) {
-    const response = await this.client.post<TriggerN8NWorkflowResponse>(
-      `/automations/workflows/${workflowId}/request`,
-      data
-    );
-    return response.data;
-  }
-
   async getAutomationHistory(
     params?: { page?: number; page_size?: number; status?: string }
   ) {
@@ -242,16 +228,6 @@ class ApiClient {
 
   async getAutomationHistoryItem(requestId: string) {
     const response = await this.client.get<AutomationHistoryItem>(`/automations/history/${requestId}`);
-    return response.data;
-  }
-
-  async generateWorkflowProposal(
-    data: GenerateProposalRequest
-  ): Promise<GenerateProposalResponse> {
-    const response = await this.client.post<GenerateProposalResponse>(
-      '/automations/generate-proposal',
-      data
-    );
     return response.data;
   }
 

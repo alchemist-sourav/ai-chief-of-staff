@@ -30,6 +30,18 @@ MAX_BODY_LENGTH = 8000
 # Maximum prompt length for safety
 MAX_PROMPT_LENGTH = 12000
 
+# Dedicated classification settings. Classification is a stateless operation:
+# it uses the raw completion path and must NOT create chat conversations or
+# persist chat messages.
+CLASSIFICATION_MODEL = "openai/gpt-oss-120b"
+CLASSIFICATION_MAX_TOKENS = 1024
+# Maximum number of emails merged into one classification request.
+CLASSIFICATION_BATCH_SIZE = 8
+# Total sanitized body characters allowed per batched request. Emails are
+# grouped greedily within this budget; a single oversized email still gets the
+# full single-email body allowance because it forms its own batch.
+CLASSIFICATION_BATCH_BODY_BUDGET = 8000
+
 
 class EmailIntelligenceError(Exception):
     """Base exception for email intelligence errors."""
@@ -202,84 +214,250 @@ Return ONLY a JSON object with these exact fields:
             "suggested_action": suggested_action,
         }
 
-    async def classify_email(self, session: AsyncSession, user_id: str, email: Email) -> EmailClassification:
-        """Classify a single email using AI."""
+    @staticmethod
+    def _build_classification_record(
+        user_id: str,
+        email: Email,
+        result: Dict[str, Any],
+    ) -> EmailClassification:
+        """Create an unsaved classification entity from a parsed result."""
+        return EmailClassification(
+            user_id=user_id,
+            email_id=email.id,
+            category=result["category"],
+            confidence=result["confidence"],
+            reason=result["reason"],
+            summary=result["summary"],
+            action_items=result["action_items"],
+            deadlines=result["deadlines"],
+            suggested_action=result["suggested_action"],
+            reply_required=result["reply_required"],
+        )
+
+    @staticmethod
+    def _default_classification(
+        user_id: str,
+        email: Email,
+        reason: str,
+    ) -> EmailClassification:
+        """Safe fallback classification used when the LLM output is unusable."""
+        return EmailClassification(
+            user_id=user_id,
+            email_id=email.id,
+            category="normal",
+            confidence=0.5,
+            reason=reason,
+            summary="Classification unavailable",
+            action_items=[],
+            deadlines=[],
+            suggested_action="none",
+            reply_required=False,
+        )
+
+    def _build_batch_classification_prompt(self, emails: List[Email]) -> str:
+        """Build one prompt that classifies several emails in a single request."""
+        parts = [
+            "Analyze each email below and classify it into exactly one category: "
+            "important, normal, spam, or suspicious.",
+            "",
+            "Classification criteria:",
+            "- IMPORTANT: Requires user attention/action (deadlines, requests from key contacts, security alerts, financial matters, time-sensitive items)",
+            "- NORMAL: Routine correspondence, newsletters, notifications, non-urgent updates",
+            "- SPAM: Unsolicited commercial, promotional, or bulk marketing emails",
+            "- SUSPICIOUS: Phishing attempts, unusual sender patterns, credential requests, urgent money requests, unexpected attachments, mismatched sender/domain",
+            "",
+            "Return ONLY a JSON object shaped exactly like this:",
+            '{"results": [{"index": 0, "category": "important|normal|spam|suspicious", '
+            '"confidence": 0.0-1.0, "reason": "brief explanation of classification", '
+            '"reply_required": true/false, "summary": "2-3 sentence summary of email content", '
+            '"action_items": ["item1", "item2"], '
+            '"deadlines": [{"description": "task", "date": "YYYY-MM-DD or relative"}], '
+            '"suggested_action": "reply|archive|forward|delete|none"}]}',
+            "Return one result object for every email, using the same index. Do not add commentary.",
+            "",
+            "EMAILS:",
+        ]
+        for index, email in enumerate(emails):
+            sender = email.sender or "Unknown"
+            subject = email.subject or "(No subject)"
+            body = self._sanitize_email_content(email.body or email.snippet or "")
+            parts.extend(
+                [
+                    f"[{index}]",
+                    f"From: {sender}",
+                    f"Subject: {subject}",
+                    f"Body: {body}",
+                    "",
+                ]
+            )
+        return "\n".join(parts)[:MAX_PROMPT_LENGTH]
+
+    def _parse_batch_classification_response(
+        self,
+        response: str,
+        count: int,
+    ) -> Dict[int, Dict[str, Any]]:
+        """Parse a batched classification response into ``{index: result}``.
+
+        Entries are validated individually with the same parser used for single
+        emails. Missing or malformed entries are simply omitted; the caller then
+        retries those emails individually so one bad entry cannot corrupt the
+        rest of the batch.
+        """
         try:
-            # Build prompt
-            prompt = self._build_classification_prompt(email)
-            
-            # Call AI service
-            from app.schemas.ai import AIChatRequest
-            request = AIChatRequest(
-                message=prompt,
-                model="openai/gpt-oss-120b",
-                include_memory=False,
+            json_match = re.search(r"\{.*\}", response, re.DOTALL)
+            payload = json.loads(json_match.group() if json_match else response)
+        except (json.JSONDecodeError, TypeError):
+            return {}
+
+        if isinstance(payload, dict):
+            items = payload.get("results")
+            if not isinstance(items, list):
+                items = payload.get("classifications")
+        elif isinstance(payload, list):
+            items = payload
+        else:
+            items = None
+
+        if not isinstance(items, list):
+            return {}
+
+        parsed: Dict[int, Dict[str, Any]] = {}
+        for fallback_index, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+
+            raw_index = item.get("index")
+            if isinstance(raw_index, int) and 0 <= raw_index < count:
+                index = raw_index
+            elif isinstance(raw_index, str) and raw_index.isdigit() and 0 <= int(raw_index) < count:
+                index = int(raw_index)
+            elif fallback_index < count:
+                index = fallback_index
+            else:
+                continue
+
+            if index in parsed:
+                continue
+
+            try:
+                parsed[index] = self._parse_classification_response(json.dumps(item))
+            except ClassificationError:
+                logger.warning(
+                    "Invalid classification entry at index %s; retrying individually",
+                    index,
+                )
+
+        return parsed
+
+    async def _classify_single_result(self, user_id: str, email: Email) -> Dict[str, Any]:
+        """Classify one email via the stateless completion path."""
+        prompt = self._build_classification_prompt(email)
+        response_text = await self.ai_service.complete_text(
+            messages=[{"role": "user", "content": prompt}],
+            model=CLASSIFICATION_MODEL,
+            max_tokens=CLASSIFICATION_MAX_TOKENS,
+            temperature=0.3,
+        )
+        return self._parse_classification_response(response_text)
+
+    async def classify_email(self, session: AsyncSession, user_id: str, email: Email) -> EmailClassification:
+        """Classify a single email without creating a conversation or messages."""
+        try:
+            result = await self._classify_single_result(user_id, email)
+            logger.info(
+                "Classified email %s as %s (confidence: %.2f)",
+                email.id,
+                result["category"],
+                result["confidence"],
             )
-            
-            response = await self.ai_service.chat(
-                session=session,
-                user_id=user_id,
-                request=request,
-            )
-            
-            # Parse and validate response
-            result = self._parse_classification_response(response.reply)
-            
-            # Create classification record
-            classification = EmailClassification(
-                user_id=user_id,
-                email_id=email.id,
-                category=result["category"],
-                confidence=result["confidence"],
-                reason=result["reason"],
-                summary=result["summary"],
-                action_items=result["action_items"],
-                deadlines=result["deadlines"],
-                suggested_action=result["suggested_action"],
-                reply_required=result["reply_required"],
-            )
-            
-            logger.info(f"Classified email {email.id} as {result['category']} (confidence: {result['confidence']:.2f})")
-            return classification
-            
+            return self._build_classification_record(user_id, email, result)
         except Exception as e:
             logger.error(f"Classification failed for email {email.id}: {e}")
-            # Return default classification on failure
-            return EmailClassification(
-                user_id=user_id,
-                email_id=email.id,
-                category="normal",
-                confidence=0.5,
-                reason=f"Classification failed: {str(e)}",
-                summary="Classification unavailable",
-                action_items=[],
-                deadlines=[],
-                suggested_action="none",
-                reply_required=False,
+            return self._default_classification(
+                user_id, email, f"Classification failed: {str(e)}"
             )
 
-    async def classify_batch(self, session: AsyncSession, user_id: str, emails: List[Email]) -> List[EmailClassification]:
-        """Classify multiple emails."""
-        results = []
+    @staticmethod
+    def _batch_chunks(emails: List[Email]) -> List[List[Email]]:
+        """Greedily group emails into batches bounded by count and body budget."""
+        chunks: List[List[Email]] = []
+        current: List[Email] = []
+        body_budget = 0
+
         for email in emails:
+            body_len = min(len(email.body or email.snippet or ""), MAX_BODY_LENGTH)
+            cost = body_len + 200
+            if current and (
+                len(current) >= CLASSIFICATION_BATCH_SIZE
+                or body_budget + cost > CLASSIFICATION_BATCH_BODY_BUDGET
+            ):
+                chunks.append(current)
+                current = []
+                body_budget = 0
+            current.append(email)
+            body_budget += cost
+
+        if current:
+            chunks.append(current)
+        return chunks
+
+    async def _classify_batch_chunk(
+        self,
+        user_id: str,
+        chunk: List[Email],
+    ) -> Dict[int, Dict[str, Any]]:
+        """Classify a chunk in one request, returning ``{index: result}``.
+
+        Returns an empty mapping when the request fails so the caller can fall
+        back to per-email classification.
+        """
+        if len(chunk) == 1:
             try:
-                classification = await self.classify_email(session, user_id, email)
-                results.append(classification)
+                return {0: await self._classify_single_result(user_id, chunk[0])}
             except Exception as e:
-                logger.error(f"Batch classification failed for email {email.id}: {e}")
-                # Add fallback classification
-                results.append(EmailClassification(
-                    user_id=user_id,
-                    email_id=email.id,
-                    category="normal",
-                    confidence=0.5,
-                    reason="Batch classification error",
-                    summary="Error during classification",
-                    action_items=[],
-                    deadlines=[],
-                    suggested_action="none",
-                    reply_required=False,
-                ))
+                logger.error(f"Single classification failed for {chunk[0].id}: {e}")
+                return {}
+
+        prompt = self._build_batch_classification_prompt(chunk)
+        try:
+            response_text = await self.ai_service.complete_text(
+                messages=[{"role": "user", "content": prompt}],
+                model=CLASSIFICATION_MODEL,
+                max_tokens=max(CLASSIFICATION_MAX_TOKENS, 256 * len(chunk)),
+                temperature=0.3,
+            )
+        except Exception as e:
+            logger.warning(
+                "Batch classification request failed for %d emails: %s",
+                len(chunk),
+                e,
+            )
+            return {}
+
+        return self._parse_batch_classification_response(response_text, len(chunk))
+
+    async def classify_batch(self, session: AsyncSession, user_id: str, emails: List[Email]) -> List[EmailClassification]:
+        """Classify multiple emails using batched LLM requests.
+
+        Each batch is a single stateless completion call. Any email whose result
+        is missing or malformed is retried individually before falling back to a
+        safe default, so one bad entry never affects the others.
+        """
+        results: List[EmailClassification] = []
+
+        for chunk in self._batch_chunks(emails):
+            chunk_results = await self._classify_batch_chunk(user_id, chunk)
+            for index, email in enumerate(chunk):
+                result = chunk_results.get(index)
+                if result is None:
+                    classification = await self.classify_email(session, user_id, email)
+                else:
+                    classification = self._build_classification_record(
+                        user_id, email, result
+                    )
+                results.append(classification)
+
         return results
 
     def _build_draft_prompt(self, email: Email, classification: EmailClassification) -> str:

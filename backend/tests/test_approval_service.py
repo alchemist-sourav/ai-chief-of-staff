@@ -1105,6 +1105,49 @@ async def test_execution_failure_handling(db_session: AsyncSession, test_user: U
     assert req.error_message == "Database lock timeout"
 
 
+@pytest.mark.asyncio
+async def test_approve_failed_request_rejected_after_execution_failure(db_session: AsyncSession, test_user: User):
+    """Regression: after a failed execution, the approval is FAILED and must not be re-approved.
+
+    This guards against the stale-state behavior where a UI showing PENDING would
+    attempt a second approval; the backend must still enforce FAILED -> cannot approve.
+    """
+    task = Task(user_id=test_user.id, title="Approve after failure")
+    db_session.add(task)
+    await db_session.commit()
+    await db_session.refresh(task)
+
+    req = await ApprovalService.create_request(
+        session=db_session,
+        user_id=test_user.id,
+        action_type="DELETE_TASK",
+        summary="Delete task after failure",
+        proposed_payload={"task_id": task.id},
+    )
+
+    await ApprovalService.approve_request(session=db_session, user_id=test_user.id, request_id=req.id)
+
+    # First execution fails -> approval becomes FAILED
+    with patch.object(TaskService, "delete_task", side_effect=RuntimeError("Database lock timeout")):
+        exec_result = await ApprovalService.execute_approved_action(
+            session=db_session,
+            user_id=test_user.id,
+            request_id=req.id,
+        )
+    assert exec_result.status == ApprovalStatus.FAILED
+
+    await db_session.refresh(req)
+    assert req.status == ApprovalStatus.FAILED.value
+
+    # A subsequent approve on the FAILED request must be rejected with a clear conflict error.
+    with pytest.raises(InvalidStateTransitionError) as exc_info:
+        await ApprovalService.approve_request(session=db_session, user_id=test_user.id, request_id=req.id)
+
+    assert "Cannot approve" in str(exc_info.value)
+    assert "FAILED" in str(exc_info.value)
+    assert "PENDING" in str(exc_info.value)
+
+
 # =============================================================================
 # Regression tests for connect() dict unpacking fix
 # =============================================================================

@@ -62,4 +62,4 @@ Do not delete the legacy workflow or execution history until replacement is veri
 - [ ] Sending remains behind explicit ApprovalService approval and uses user's Gmail.
 
 ## Generic automation subsystem
-The generic workflow proposal/trigger feature may remain for unrelated workflows. It is secondary and must not be presented as the way users configure automatic Gmail analysis.
+The generic natural-language n8n workflow proposal/trigger feature (the TRIGGER_N8N_WORKFLOW approval action, the /automations/generate-proposal and /automations/workflows/{id}/request endpoints, and the chat/automations trigger UI) was retired during the architecture restoration phase. The /automations API now exposes read-only status, workflow catalogue and execution history only.

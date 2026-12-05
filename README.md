@@ -197,8 +197,14 @@ Copy `backend/.env.example` to `backend/.env`. The example file documents the av
 | `GOOGLE_REDIRECT_URI` | Must match the redirect URI registered in Google Cloud |
 | `GOOGLE_TOKEN_ENCRYPTION_KEY` | Fernet key used to encrypt Gmail OAuth tokens |
 | `DATABASE_URL` | Optional database override; SQLite is the local default |
-| `N8N_ENABLED` | Enables optional n8n workflow integration |
-| `N8N_SERVICE_API_KEY` | Service-to-service key for scheduled Gmail analysis |
+| `N8N_ENABLED` | Enables the optional n8n scheduler integration (disabled by default) |
+| `N8N_BASE_URL` | Base URL of the n8n instance; required only when `N8N_ENABLED=true` |
+| `N8N_SERVICE_API_KEY` | Service-to-service key accepted by the scheduled Gmail analysis endpoint |
+| `N8N_WEBHOOK_AUTH_HEADER` | Header name n8n uses to send the service key (default `Authorization`) |
+| `N8N_WEBHOOK_AUTH_VALUE` | Optional header value override for n8n service authentication |
+| `N8N_REQUEST_TIMEOUT_SECONDS` | Timeout for outbound n8n requests (default `30`) |
+| `N8N_MAX_RESPONSE_BYTES` | Maximum accepted n8n response size in bytes (default `1048576`) |
+| `N8N_WORKFLOWS_JSON` | Optional read-only workflow catalogue JSON (default `{}`); does not enable triggering |
 | `OLOSTEP_ENABLED` / `OLOSTEP_API_KEY` | Optional, user-initiated enrichment configuration |
 
 Generate a Fernet key:

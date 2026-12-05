@@ -43,15 +43,15 @@ test.describe.serial('AI Chat', () => {
     await expect(page.locator('text=Start a conversation')).toBeVisible();
   });
 
-  test('tool calls display', async ({ page }) => {
-    // This test verifies tool calls are displayed when they occur
+  test('internal tool payloads stay out of the transcript', async ({ page }) => {
     await sendChatMessage(page, 'Create a task called "Test task from chat"');
     await waitForAgentResponse(page);
-    // Check if tool call badge appears
-    const toolCallBadge = page.locator('text=Requires Approval, text=create_task');
-    // Tool calls may or may not appear depending on agent behavior
-    // Just verify the chat still works
-    const messages = page.locator('.bg-primary, .bg-muted');
-    await expect(messages.first()).toBeVisible();
+
+    // Regardless of which tools ran, raw arguments and tool-call identifiers must
+    // never be rendered into the user-facing conversation.
+    const transcript = page.locator('[role="log"]');
+    await expect(transcript).not.toContainText('tool_call_id');
+    await expect(transcript).not.toContainText('"arguments"');
+    await expect(page.getByTestId('chat-markdown').last()).toBeVisible();
   });
 });

@@ -66,7 +66,7 @@ Create an n8n **HTTP Header Auth** credential named exactly `ai-chief-of-staff-n
 - Do **not** paste this key into workflow fields or exported JSON.
 
 ### Manual import and activation instructions
-1. Back up the legacy `N8N_EMAIL_WORKFLOW.json` from n8n Cloud; preserve its execution history. Do not activate the legacy workflow.
+1. If a legacy n8n workflow previously existed in your n8n Cloud account, leave it disabled and inactive. The legacy workflow definition (`N8N_EMAIL_WORKFLOW.json`) has been removed from this repository and is not required for setup; do not re-import or activate it.
 2. In n8n Cloud, go to Workflows → Import → select `docs/N8N_GMAIL_INTELLIGENCE_SCHEDULER.json`.
 3. In the imported workflow, open the **Build Request** node and replace `REPLACE_ME_WITH_FASTAPI_BASE_URL` with the deployed FastAPI base URL (e.g. `https://api.yourdomain.com`). Do not use `http://localhost` in production.
 4. Open the **Request Scheduled Sync** node and select/create the `ai-chief-of-staff-n8n-service-auth` HTTP Header Auth credential.
@@ -75,7 +75,7 @@ Create an n8n **HTTP Header Auth** credential named exactly `ai-chief-of-staff-n
 7. Activate the workflow only after all checks pass. Confirm Active = true and review the next scheduled execution in n8n Cloud without forcing a Gmail processing run.
 
 ### Manual verification checklist
-- [ ] Legacy workflow backed up and left disabled.
+- [ ] Any legacy workflow (if present) is disabled and left inactive.
 - [ ] New workflow imported; `baseUrl` replaced; service-auth credential selected.
 - [ ] FastAPI rejects missing/invalid service authentication (401) via `/api/v1/gmail/auth-test`.
 - [ ] FastAPI selects eligible users itself; never trusts caller-supplied user IDs.

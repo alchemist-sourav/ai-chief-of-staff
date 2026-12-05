@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { FRONTEND_URL } from './tests/e2e/helpers';
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -8,7 +9,7 @@ export default defineConfig({
   workers: 1,
   reporter: 'html',
   use: {
-    baseURL: 'http://localhost:3000',
+    baseURL: FRONTEND_URL,
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
   },
@@ -20,7 +21,7 @@ export default defineConfig({
   ],
   webServer: {
     command: 'npm run dev',
-    url: 'http://localhost:3000',
+    url: FRONTEND_URL,
     reuseExistingServer: !process.env.CI,
     timeout: 120000,
   },

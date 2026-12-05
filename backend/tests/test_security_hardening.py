@@ -7,7 +7,7 @@ from passlib.hash import bcrypt
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, DEFAULT_DEV_SECRET
-from app.core.limiter import limiter, conditional_limiter, sync_limiter_state, get_client_ip
+from app.core.limiter import limiter, get_client_ip
 from app.core.security import (
     hash_password,
     verify_password,
@@ -291,7 +291,6 @@ async def test_login_rate_limiting_enforced(
     limit_count = _parse_rate_limit(settings.RATELIMIT_LOGIN)
 
     limiter.enabled = True
-    sync_limiter_state()
     try:
         # Issue requests up to and slightly beyond the limit.
         # All requests within the limit return 401 (invalid credentials), never 429.
@@ -335,7 +334,6 @@ async def test_registration_rate_limiting_enforced(unauth_client: AsyncClient):
     limit_count = _parse_rate_limit(settings.RATELIMIT_REGISTER)
 
     limiter.enabled = True
-    sync_limiter_state()
     try:
         # Issue requests up to and slightly beyond the limit
         success_count = 0

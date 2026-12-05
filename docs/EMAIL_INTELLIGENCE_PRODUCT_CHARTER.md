@@ -40,7 +40,7 @@ Spam and suspicious messages must not receive automatic replies. Promotional con
 - Editable suggested-reply review and approval flow.
 - Gmail connection state, analysis enabled/paused state, last successful sync, and visible errors.
 
-The generic Automations proposal modal is secondary. It must not be the primary Gmail experience. Generic workflow proposals may remain for unrelated automation use cases.
+The generic Automations proposal/trigger feature was retired during the architecture restoration phase. The `/automations` API is read-only introspection (status, workflow catalogue, execution history); the primary Gmail experience remains scheduled Gmail Intelligence analysis.
 
 ## Responsibility boundaries
 

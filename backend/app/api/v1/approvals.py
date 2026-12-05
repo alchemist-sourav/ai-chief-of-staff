@@ -17,6 +17,8 @@ from app.services.approval_service import (
     ApprovalNotFoundError,
     InvalidStateTransitionError,
     PayloadTamperedError,
+    LegacyActionTypeError,
+    is_retired_action_type,
 )
 
 router = APIRouter(prefix="/approvals", tags=["Approvals"])
@@ -173,6 +175,11 @@ async def approve_and_execute_approval(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         )
+    except LegacyActionTypeError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
     except PayloadTamperedError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -231,6 +238,12 @@ async def recover_stale_execution(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Approval request not found.",
+        )
+
+    if is_retired_action_type(approval.action_type):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Action type '{approval.action_type}' has been retired and cannot be recovered or retried.",
         )
 
     if approval.status != ApprovalStatus.EXECUTING.value:
@@ -317,6 +330,11 @@ async def reject_approval(
             detail="Approval request not found.",
         )
     except InvalidStateTransitionError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
+    except LegacyActionTypeError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),

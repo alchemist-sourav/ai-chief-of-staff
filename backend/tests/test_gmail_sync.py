@@ -15,7 +15,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from app.models.email import Email, EmailClassification, EmailSyncState
 from app.models.user import User
@@ -394,13 +394,11 @@ class TestClassificationPersistence:
 
         reply_json = json.dumps(reply)
 
-        async def fake_chat(**kwargs):
-            response = type("_Response", (), {})()
-            response.reply = reply_json
-            return response
+        async def fake_complete(**kwargs):
+            return reply_json
 
         monkeypatch.setattr(
-            gmail_intelligence_module.ai_service, "chat", fake_chat
+            gmail_intelligence_module.ai_service, "complete_text", fake_complete
         )
 
         result = await gmail_intelligence_module.gmail_intelligence.analyze_user_emails(
@@ -429,13 +427,11 @@ class TestClassificationPersistence:
             db_session, test_user.id, msg_id="msg-bad-json"
         )
 
-        async def fake_chat(**kwargs):
-            response = type("_Response", (), {})()
-            response.reply = "this is not json"
-            return response
+        async def fake_complete(**kwargs):
+            return "this is not json"
 
         monkeypatch.setattr(
-            gmail_intelligence_module.ai_service, "chat", fake_chat
+            gmail_intelligence_module.ai_service, "complete_text", fake_complete
         )
 
         result = await gmail_intelligence_module.gmail_intelligence.analyze_user_emails(
@@ -515,6 +511,55 @@ class TestSyncedEmailsEndpoint:
         response = await client.get("/api/v1/gmail/synced-emails")
         assert response.status_code == 200
         assert response.json() == []
+
+    async def test_projection_excludes_body_columns(
+        self, client, db_session, test_user
+    ):
+        """The summary endpoint must not load body/body_html TEXT columns."""
+        db_session.add(
+            Email(
+                user_id=test_user.id,
+                gmail_message_id="projection-1",
+                gmail_thread_id="projection-thread",
+                subject="Projection test",
+                sender="sender@example.com",
+                recipients={"to": "me@example.com"},
+                snippet="visible snippet",
+                body="SECRET PLAIN BODY",
+                body_html="<p>SECRET HTML BODY</p>",
+                labels=["INBOX"],
+            )
+        )
+        await db_session.commit()
+
+        engine = getattr(db_session.bind, "sync_engine", None)
+        if engine is None:
+            pytest.skip("Async engine not available for statement inspection")
+
+        statements = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            if "FROM emails" in statement:
+                statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            response = await client.get("/api/v1/gmail/synced-emails")
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert len(payload) == 1
+        assert payload[0]["subject"] == "Projection test"
+        assert payload[0]["snippet"] == "visible snippet"
+        assert "body" not in payload[0]
+        assert "body_html" not in payload[0]
+
+        assert statements, "expected an emails query to be executed"
+        for statement in statements:
+            assert "emails.body" not in statement
+            assert "emails.body_html" not in statement
 
 class TestMessageBodyParsing:
     """Nested Gmail multipart bodies and outbound MIME must be complete."""

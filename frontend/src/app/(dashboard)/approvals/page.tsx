@@ -13,6 +13,12 @@ import { cn, getApprovalStatusColor, formatDateTime } from '@/lib/utils';
 import { api } from '@/lib/api';
 import type { ApprovalRequest, ApprovalExecutionResult } from '@/types/api';
 import { toast } from 'sonner';
+import {
+  canDecideApproval,
+  getApprovalActionTypeBadgeClass,
+  getApprovalActionTypeLabel,
+  isRetiredApprovalActionType,
+} from '@/lib/approvals';
 
 type ApprovalStatus = 'PENDING' | 'APPROVED' | 'EXECUTING' | 'EXECUTED' | 'REJECTED' | 'FAILED';
 
@@ -54,14 +60,15 @@ export default function ApprovalsPage() {
 
   const handleAction = async (type: 'approve' | 'reject') => {
     if (!selectedApproval) return;
+    const approvalId = selectedApproval.id;
     setAction(type);
     setIsActionLoading(true);
     try {
       let result: ApprovalExecutionResult | ApprovalRequest;
       if (type === 'approve') {
-        result = await api.approveApproval(selectedApproval.id, comment);
+        result = await api.approveApproval(approvalId, comment);
       } else {
-        result = await api.rejectApproval(selectedApproval.id, comment);
+        result = await api.rejectApproval(approvalId, comment);
       }
       toast.success(type === 'approve' ? 'Action approved and executed' : 'Action rejected');
       setIsDialogOpen(false);
@@ -76,12 +83,27 @@ export default function ApprovalsPage() {
       } else if (error instanceof Error) {
         message = error.message;
       }
+      // Refresh the latest approval record after a failed decision so the UI
+      // never retains a stale PENDING state after the backend transitioned the
+      // request (e.g. to FAILED) or rejected the transition.
+      try {
+        const latestApproval = await api.getApproval(approvalId);
+        setSelectedApproval(latestApproval);
+        fetchApprovals();
+      } catch (refreshError) {
+        console.error('Failed to refresh approval after action error:', refreshError);
+      }
       toast.error(message);
     } finally {
         setIsActionLoading(false);
         setAction(null);
     }
   }
+
+  const selectedIsRetired = selectedApproval
+    ? isRetiredApprovalActionType(selectedApproval.action_type)
+    : false;
+  const selectedCanDecide = selectedApproval ? canDecideApproval(selectedApproval) : false;
 
   return (
     <div className="space-y-6">
@@ -140,8 +162,8 @@ export default function ApprovalsPage() {
                     filteredApprovals.map((approval) => (
                       <TableRow key={approval.id}>
                         <TableCell>
-                          <Badge variant="outline" className="bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400">
-                            {approval.action_type.replace('_', ' ')}
+                          <Badge variant="outline" className={getApprovalActionTypeBadgeClass(approval.action_type)}>
+                            {getApprovalActionTypeLabel(approval.action_type)}
                           </Badge>
                         </TableCell>
                         <TableCell className="max-w-[300px] truncate">{approval.summary}</TableCell>
@@ -174,10 +196,21 @@ export default function ApprovalsPage() {
           </DialogHeader>
           {selectedApproval && (
             <div className="space-y-4 py-4">
+              {selectedIsRetired && (
+                <div className="rounded-md border border-gray-300 bg-gray-50 p-3 text-gray-700 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-300">
+                  <p className="text-sm font-medium">Legacy action — removed from the system</p>
+                  <p className="mt-1 text-xs">
+                    This historical <span className="font-mono">{selectedApproval.action_type}</span> request
+                    is retained for audit purposes only. It cannot be approved, retried, or executed.
+                  </p>
+                </div>
+              )}
               <div className="grid gap-4 grid-cols-2">
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-muted-foreground">Action Type</p>
-                  <p className="font-mono text-sm">{selectedApproval.action_type}</p>
+                  <p className={cn('text-sm', !selectedIsRetired && 'font-mono')}>
+                    {getApprovalActionTypeLabel(selectedApproval.action_type)}
+                  </p>
                 </div>
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-muted-foreground">Status</p>
@@ -237,7 +270,7 @@ export default function ApprovalsPage() {
                 </div>
               )}
 
-              {selectedApproval.status === 'PENDING' && (
+              {selectedCanDecide && (
                 <>
                   <Separator />
                   <div className="space-y-2">
@@ -255,7 +288,7 @@ export default function ApprovalsPage() {
             </div>
           )}
           <DialogFooter>
-            {selectedApproval?.status === 'PENDING' ? (
+            {selectedCanDecide ? (
               <>
                 <Button variant="outline" onClick={() => setIsDialogOpen(false)} disabled={isActionLoading}>
                   Close

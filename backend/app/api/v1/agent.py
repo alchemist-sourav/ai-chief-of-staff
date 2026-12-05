@@ -4,7 +4,7 @@ import logging
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, get_current_user
 from app.core.config import get_settings
-from app.core.limiter import conditional_limiter
+from app.core.limiter import limiter
 from app.models.user import User
 from app.schemas.agent import AgentChatRequest, AgentChatResponse
 from app.services.agent_service import agent_orchestrator
@@ -26,7 +26,7 @@ router = APIRouter(prefix="/agent", tags=["AI Agent"])
         500: {"description": "Internal agent error."},
     },
 )
-@conditional_limiter.limit(settings.RATELIMIT_AGENT_CHAT)
+@limiter.limit(settings.RATELIMIT_AGENT_CHAT)
 async def agent_chat(
     request: Request,
     request_data: AgentChatRequest,

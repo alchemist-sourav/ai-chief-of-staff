@@ -17,9 +17,6 @@ from app.services.tools.memory_tools import (
 from app.services.tools.approval_tools import (
     ProposeExternalActionTool,
 )
-from app.services.tools.n8n_tools import (
-    TriggerN8NWorkflowTool,
-)
 from app.services.tools.draft_email_tool import (
     DraftEmailTool,
 )
@@ -117,7 +114,6 @@ def create_default_registry() -> ToolRegistry:
     registry.register(SaveMemoryTool())
     registry.register(RetrieveMemoryTool())
     registry.register(ProposeExternalActionTool())
-    registry.register(TriggerN8NWorkflowTool())
     registry.register(DraftEmailTool())
     return registry
 
