@@ -70,20 +70,25 @@ flowchart LR
 
 See [Architecture and sequence diagrams](docs/ARCHITECTURE.md) for component responsibilities, the approval lifecycle, and the scheduled n8n flow.
 
-## Technology stack
+## AI tools, model, and libraries used
 
-| Layer | Technologies |
-|---|---|
-| Frontend | Next.js 14 App Router, React 18, TypeScript, Tailwind CSS 3, Radix UI, Lucide, Axios, React Hook Form, Sonner |
-| Backend | Python, FastAPI, SQLAlchemy 2 async, Pydantic Settings, Alembic, PyJWT, passlib/bcrypt, SlowAPI |
-| AI | Groq API; configured model: `openai/gpt-oss-120b` |
-| Gmail | Google OAuth 2.0, Google Gmail API, `google-auth`, `google-api-python-client` |
-| Persistence | SQLite for zero-setup local development and tests; PostgreSQL supported through `DATABASE_URL` |
-| Security | Fernet encryption for OAuth tokens, environment-based secrets, ownership checks, rate limiting |
-| Orchestration | Optional n8n Cloud scheduler/coordinator |
-| Testing | pytest, Playwright, TypeScript type checking, ESLint |
+This section lists the AI service/model and the principal frameworks and libraries used in the implementation.
 
-**Optional integration:** Olostep web research is available as an opt-in enrichment path. It is disabled by default and requires its own API key. It is not required to run the core application.
+| Area | Tools, models, frameworks and libraries | How they are used |
+|---|---|---|
+| AI provider | **Groq API** | Sends AI analysis and generation requests from the backend. |
+| AI model | **`openai/gpt-oss-120b`** (configured through `GROQ_MODEL`) | Powers email classification, Needs Reply assessment, conversation summaries, action/deadline extraction, and suggested reply generation. |
+| Backend | Python, **FastAPI**, Uvicorn | API, authentication, Gmail workflows, and service orchestration. |
+| Data validation and configuration | Pydantic, Pydantic Settings | Request/response schemas and environment-based application settings. |
+| Database and migrations | SQLAlchemy 2 (async), aiosqlite, asyncpg, Alembic | Persistence and schema migrations; SQLite is the local default and PostgreSQL is supported. |
+| Gmail integration | Google OAuth 2.0, Gmail API, `google-auth`, `google-api-python-client` | Per-user Gmail authorization, message synchronization, and approved sending. |
+| Security | `cryptography` (Fernet), PyJWT, passlib/bcrypt, SlowAPI | OAuth-token encryption, authentication, password hashing, and rate limiting. |
+| Frontend | Next.js 14 App Router, React 18, TypeScript, Tailwind CSS 3 | Web application and user interface. |
+| Frontend libraries | Radix UI, Lucide React, Axios, React Hook Form, Zod, Framer Motion, Sonner | UI primitives, icons, API requests, forms, validation, motion, and notifications. |
+| Orchestration | Optional n8n Cloud | Schedules backend Gmail processing; it does not access Gmail directly or send messages. |
+| Testing | pytest, Playwright, TypeScript, ESLint | Backend tests, browser end-to-end tests, type checking, and linting. |
+
+**Optional integration:** Olostep web research is available as an opt-in enrichment path. It is disabled by default, requires its own API key, and is not required to run the core application. The project does not depend on LangChain; AI requests are made through the Groq integration in the backend.
 
 ## Repository layout
 
@@ -178,6 +183,8 @@ cd frontend
 npm install
 npm run dev
 ```
+
+The frontend uses `http://127.0.0.1:8000/api/v1` as its default backend URL. If you need to override it, create `frontend/.env.local` (or copy `frontend/.env.example` to `frontend/.env.local`) and set `NEXT_PUBLIC_API_URL` to your backend API base URL.
 
 Frontend: [http://localhost:3000](http://localhost:3000)
 
