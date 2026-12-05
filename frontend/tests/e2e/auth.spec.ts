@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { generateTestEmail, registerUser, loginUser } from './helpers';
+import { generateTestEmail, registerUser, loginUser, BACKEND_URL } from './helpers';
 
 test.describe.configure({ retries: 0, timeout: 60000 });
 
@@ -14,7 +14,6 @@ test.describe('Authentication', () => {
     const token = await page.evaluate(() => {
       try { return localStorage.getItem('access_token'); } catch { return null; }
     });
-    console.log('Token after registration:', token);
     expect(token).toBeTruthy();
   });
 
@@ -57,12 +56,12 @@ test.describe('Authentication', () => {
     await page.evaluate(() => { try { localStorage.clear(); } catch {} });
     await page.waitForLoadState('networkidle');
     // Try to call a protected API endpoint
-    const response = await page.evaluate(async () => {
-      const res = await fetch('http://localhost:8000/api/v1/tasks', {
+    const response = await page.evaluate(async (backendUrl) => {
+      const res = await fetch(`${backendUrl}/api/v1/tasks`, {
         headers: { 'Content-Type': 'application/json' }
       });
       return { status: res.status, text: await res.text() };
-    });
+    }, BACKEND_URL);
     expect(response.status).toBe(401);
   });
 
@@ -76,15 +75,15 @@ test.describe('Authentication', () => {
     });
     expect(token).toBeTruthy();
     // Call protected API with token
-    const response = await page.evaluate(async (token) => {
-      const res = await fetch('http://localhost:8000/api/v1/tasks', {
+    const response = await page.evaluate(async ({ backendUrl, token }) => {
+      const res = await fetch(`${backendUrl}/api/v1/tasks`, {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         }
       });
       return { status: res.status, data: await res.json() };
-    }, token);
+    }, { backendUrl: BACKEND_URL, token });
     expect(response.status).toBe(200);
     expect(Array.isArray(response.data)).toBe(true);
   });
@@ -105,10 +104,10 @@ test.describe('Authentication', () => {
     });
     expect(token).toBeNull();
     // API calls should now fail
-    const response = await page.evaluate(async () => {
-      const res = await fetch('http://localhost:8000/api/v1/tasks');
+    const response = await page.evaluate(async (backendUrl) => {
+      const res = await fetch(`${backendUrl}/api/v1/tasks`);
       return { status: res.status };
-    });
+    }, BACKEND_URL);
     expect(response.status).toBe(401);
   });
 
