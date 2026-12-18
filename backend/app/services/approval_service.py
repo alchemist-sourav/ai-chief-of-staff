@@ -3,7 +3,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Set
 from googleapiclient.errors import HttpError
-from sqlalchemy import select, func, and_
+from sqlalchemy import select, func, and_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonical_payload_hash
@@ -285,8 +285,25 @@ class ApprovalService:
             await session.commit()
             raise PayloadTamperedError(approval.error_message)
 
-        # 2. Transition state: APPROVED -> EXECUTING
-        approval.status = ApprovalStatus.EXECUTING.value
+        # 2. Atomically claim execution: only one request may transition
+        # APPROVED -> EXECUTING. The conditional UPDATE is the cross-database
+        # idempotency guard; row locks above add protection on PostgreSQL.
+        claim = await session.execute(
+            update(ApprovalRequest)
+            .where(
+                and_(
+                    ApprovalRequest.id == request_id,
+                    ApprovalRequest.user_id == user_id,
+                    ApprovalRequest.status == ApprovalStatus.APPROVED.value,
+                )
+            )
+            .values(status=ApprovalStatus.EXECUTING.value)
+        )
+        if claim.rowcount != 1:
+            await session.rollback()
+            raise InvalidStateTransitionError(
+                f"Approval request '{request_id}' was already claimed or is no longer approved."
+            )
         await session.commit()
         await session.refresh(approval)
 
