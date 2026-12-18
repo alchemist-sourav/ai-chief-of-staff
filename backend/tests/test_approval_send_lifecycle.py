@@ -244,6 +244,49 @@ async def test_duplicate_approval_rejected_and_double_execution_blocked(
     assert res3.status_code == 400
 
 
+
+@pytest.mark.asyncio
+async def test_send_email_approval_does_not_send_until_explicit_send(
+    client: AsyncClient, db_session, test_user: User, monkeypatch
+):
+    """Approving a SEND_EMAIL request must not call Gmail; explicit /send does."""
+    await _ensure_gmail(db_session, test_user)
+    mock_service = _mock_gmail_send(monkeypatch)
+
+    payload = {"to": "recipient@example.com", "subject": "Approval test", "body": "Hello"}
+    approval = ApprovalRequest(
+        id="approval-explicit-send-001",
+        user_id=test_user.id,
+        action_type="SEND_EMAIL",
+        summary="Explicit send lifecycle",
+        proposed_payload=payload,
+        payload_hash=compute_canonical_payload_hash(payload),
+        status=ApprovalStatus.PENDING.value,
+    )
+    db_session.add(approval)
+    await db_session.commit()
+
+    approve_response = await client.post(
+        "/api/v1/approvals/approval-explicit-send-001/approve"
+    )
+    assert approve_response.status_code == 200, approve_response.text
+    assert approve_response.json()["status"] == ApprovalStatus.APPROVED.value
+    mock_service.users().messages().send.assert_not_called()
+
+    send_response = await client.post(
+        "/api/v1/approvals/approval-explicit-send-001/send"
+    )
+    assert send_response.status_code == 200, send_response.text
+    assert send_response.json()["status"] == ApprovalStatus.EXECUTED.value
+    mock_service.users().messages().send.assert_called_once()
+
+    duplicate_response = await client.post(
+        "/api/v1/approvals/approval-explicit-send-001/send"
+    )
+    assert duplicate_response.status_code == 400
+    mock_service.users().messages().send.assert_called_once()
+
+
 @pytest.mark.asyncio
 async def test_recover_stale_executing_no_evidence_marks_failed_no_retry(
     client: AsyncClient, db_session, test_user: User, monkeypatch
