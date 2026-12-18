@@ -230,18 +230,23 @@ async def test_duplicate_approval_rejected_and_double_execution_blocked(
 
     _mock_gmail_send(monkeypatch)
 
-    # First approve+execute succeeds
+    # Approval only authorizes the send; it must not call Gmail.
     res1 = await client.post("/api/v1/approvals/approval-dup-001/approve")
     assert res1.status_code == 200, res1.text
-    assert res1.json()["status"] == "EXECUTED"
+    assert res1.json()["status"] == "APPROVED"
 
-    # Second approve is rejected (not PENDING)
+    # Duplicate approval is rejected (request is no longer PENDING).
     res2 = await client.post("/api/v1/approvals/approval-dup-001/approve")
     assert res2.status_code == 400
 
-    # Double execution is blocked
-    res3 = await client.post("/api/v1/approvals/approval-dup-001/approve")
-    assert res3.status_code == 400
+    # The separate explicit send action performs the one delivery.
+    res3 = await client.post("/api/v1/approvals/approval-dup-001/send")
+    assert res3.status_code == 200, res3.text
+    assert res3.json()["status"] == "EXECUTED"
+
+    # A second send is rejected after execution.
+    res4 = await client.post("/api/v1/approvals/approval-dup-001/send")
+    assert res4.status_code == 400
 
 
 
