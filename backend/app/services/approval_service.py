@@ -234,7 +234,21 @@ class ApprovalService:
         5. Handlers are strictly mapped from an explicit allowlist (no arbitrary code execution).
         6. If operation fails, state transitions to FAILED (never marked EXECUTED).
         """
-        approval = await ApprovalService.get_request(session, user_id, request_id)
+        # Lock the approval row while claiming execution. On PostgreSQL this
+        # serializes concurrent send requests: the second request observes the
+        # first request's EXECUTING/EXECUTED state after the lock is released.
+        claim_query = (
+            select(ApprovalRequest)
+            .where(
+                and_(
+                    ApprovalRequest.id == request_id,
+                    ApprovalRequest.user_id == user_id,
+                )
+            )
+            .with_for_update()
+        )
+        claim_result = await session.execute(claim_query)
+        approval = claim_result.scalars().first()
         if not approval:
             raise ApprovalNotFoundError(f"Approval request '{request_id}' not found.")
 
