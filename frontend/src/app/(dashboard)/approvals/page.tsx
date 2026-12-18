@@ -29,7 +29,7 @@ export default function ApprovalsPage() {
   const [selectedApproval, setSelectedApproval] = useState<ApprovalRequest | null>(null);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [comment, setComment] = useState('');
-  const [action, setAction] = useState<'approve' | 'reject' | null>(null);
+  const [action, setAction] = useState<'approve' | 'reject' | 'send' | null>(null);
   const [isActionLoading, setIsActionLoading] = useState(false);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
 
@@ -70,10 +70,16 @@ export default function ApprovalsPage() {
       } else {
         result = await api.rejectApproval(approvalId, comment);
       }
-      toast.success(type === 'approve' ? 'Action approved and executed' : 'Action rejected');
-      setIsDialogOpen(false);
-      setSelectedApproval(null);
-      fetchApprovals();
+      if (type === 'approve' && selectedApproval.action_type === 'SEND_EMAIL') {
+        setSelectedApproval(result as ApprovalRequest);
+        toast.success('Email approved. It has not been sent.');
+        fetchApprovals();
+      } else {
+        toast.success(type === 'approve' ? 'Action approved and executed' : 'Action rejected');
+        setIsDialogOpen(false);
+        setSelectedApproval(null);
+        fetchApprovals();
+      }
     } catch (error) {
       console.error(`Failed to ${type} approval:`, error);
       let message = `Failed to ${type} approval`;
@@ -104,6 +110,40 @@ export default function ApprovalsPage() {
     ? isRetiredApprovalActionType(selectedApproval.action_type)
     : false;
   const selectedCanDecide = selectedApproval ? canDecideApproval(selectedApproval) : false;
+  const selectedCanSend = Boolean(selectedApproval && selectedApproval.action_type === 'SEND_EMAIL' && selectedApproval.status === 'APPROVED');
+
+  const handleSendApprovedEmail = async () => {
+    if (!selectedApproval || !selectedCanSend || isActionLoading) return;
+    const approvalId = selectedApproval.id;
+    setAction('send');
+    setIsActionLoading(true);
+    try {
+      await api.sendApprovedEmail(approvalId);
+      toast.success('Email sent successfully');
+      setIsDialogOpen(false);
+      setSelectedApproval(null);
+      await fetchApprovals();
+    } catch (error) {
+      let message = 'Failed to send email. Check the approval status before retrying.';
+      if (error && typeof error === 'object' && 'response' in error) {
+        const axiosError = error as { response?: { data?: { detail?: string } } };
+        message = axiosError.response?.data?.detail || message;
+      } else if (error instanceof Error) {
+        message = error.message;
+      }
+      try {
+        const latestApproval = await api.getApproval(approvalId);
+        setSelectedApproval(latestApproval);
+        await fetchApprovals();
+      } catch (refreshError) {
+        console.error('Failed to refresh approval after send error:', refreshError);
+      }
+      toast.error(message);
+    } finally {
+      setIsActionLoading(false);
+      setAction(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -230,6 +270,12 @@ export default function ApprovalsPage() {
                 </div>
               </div>
               <Separator />
+              {selectedApproval.action_type === "SEND_EMAIL" && selectedApproval.status === "APPROVED" && (
+                <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                  <p className="text-sm font-medium">Approved — not sent</p>
+                  <p className="mt-1 text-xs">Review the approved message details, then use Send Email as a separate action to deliver it.</p>
+                </div>
+              )}
               <div className="space-y-2">
                 <p className="text-xs font-medium text-muted-foreground">Summary</p>
                 <p className="text-sm line-clamp-4">{selectedApproval.summary}</p>
@@ -288,7 +334,15 @@ export default function ApprovalsPage() {
             </div>
           )}
           <DialogFooter>
-            {selectedCanDecide ? (
+            {selectedCanSend ? (
+              <>
+                <Button variant="outline" onClick={() => setIsDialogOpen(false)} disabled={isActionLoading}>Close</Button>
+                <Button onClick={handleSendApprovedEmail} disabled={isActionLoading}>
+                  <CheckCircle className="mr-2 h-4 w-4" />
+                  {isActionLoading && action === 'send' ? 'Sending...' : 'Send Email'}
+                </Button>
+              </>
+            ) : selectedCanDecide ? (
               <>
                 <Button variant="outline" onClick={() => setIsDialogOpen(false)} disabled={isActionLoading}>
                   Close
@@ -299,7 +353,7 @@ export default function ApprovalsPage() {
                 </Button>
                 <Button onClick={() => handleAction('approve')} disabled={isActionLoading}>
                   <CheckCircle className="mr-2 h-4 w-4" />
-                  {isActionLoading ? 'Approving...' : 'Approve'}
+                  {isActionLoading ? 'Approving...' : selectedApproval?.action_type === 'SEND_EMAIL' ? 'Approve (do not send)' : 'Approve'}
                 </Button>
               </>
             ) : (
