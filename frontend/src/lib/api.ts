@@ -195,6 +195,11 @@ class ApiClient {
     return response.data;
   }
 
+  async sendApprovedEmail(id: string): Promise<ApprovalExecutionResult> {
+    const response = await this.client.post<ApprovalExecutionResult>(`/approvals/${id}/send`);
+    return response.data;
+  }
+
   async rejectApproval(id: string, comment?: string) {
     const response = await this.client.post(`/approvals/${id}/reject`, { comment });
     return response.data;
