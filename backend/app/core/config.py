@@ -71,6 +71,12 @@ class Settings(BaseSettings):
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     GROQ_TIMEOUT_SECONDS: float = 30.0
 
+    # Groq rate-limit handling
+    GROQ_MAX_RETRIES: int = 3
+    GROQ_MAX_WAIT_SECONDS: float = 60.0
+    GROQ_BASE_BACKOFF_SECONDS: float = 1.0
+    GROQ_CONCURRENCY_LIMIT: int = 5
+
     # Database settings (PostgreSQL via asyncpg default, SQLite async fallback for tests/local).
     # The default is an absolute SQLite URL derived from the config file location
     # (``.../backend/chief_of_staff.db``).  Environment variable ``DATABASE_URL``
@@ -203,6 +209,19 @@ class Settings(BaseSettings):
                         f"CRITICAL CONFIGURATION ERROR: CORS origin '{origin}' must not have a trailing slash."
                     )
 
+        return self
+
+    @model_validator(mode="after")
+    def validate_groq_settings(self) -> "Settings":
+        """Validate Groq retry and concurrency configuration values."""
+        if self.GROQ_MAX_RETRIES < 0:
+            raise ValueError("GROQ_MAX_RETRIES must be >= 0")
+        if self.GROQ_MAX_WAIT_SECONDS <= 0:
+            raise ValueError("GROQ_MAX_WAIT_SECONDS must be > 0")
+        if self.GROQ_BASE_BACKOFF_SECONDS <= 0:
+            raise ValueError("GROQ_BASE_BACKOFF_SECONDS must be > 0")
+        if self.GROQ_CONCURRENCY_LIMIT < 1:
+            raise ValueError("GROQ_CONCURRENCY_LIMIT must be >= 1")
         return self
 
     @model_validator(mode="after")
