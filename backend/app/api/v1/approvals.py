@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +15,7 @@ from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonic
 from app.services.approval_service import (
     ApprovalService,
     ApprovalNotFoundError,
+    AmbiguousSendOutcomeError,
     InvalidStateTransitionError,
     PayloadTamperedError,
     LegacyActionTypeError,
@@ -75,9 +76,9 @@ async def get_approval(
 
 @router.post(
     "/{approval_id}/approve",
-    response_model=ApprovalExecutionResult,
-    summary="Approve and Execute Action",
-    description="Authorize and execute a pending approval request. Enforces cryptographic hash verification and atomic state transition.",
+    response_model=Union[ApprovalRequestRead, ApprovalExecutionResult],
+    summary="Approve Approval Request",
+    description="Authorize a pending request. SEND_EMAIL requests are approved only; sending requires the separate /send endpoint.",
     responses={
         200: {"description": "Action authorized and executed successfully."},
         400: {"description": "Invalid state transition or execution failed."},
@@ -152,7 +153,13 @@ async def approve_and_execute_approval(
                 await session.commit()
                 await session.refresh(approval)
 
-        # 2. State transition & Execution: APPROVED -> EXECUTING -> EXECUTED
+        # SEND_EMAIL approval is authorization-only. Delivery is performed
+        # exclusively by the separate POST /{approval_id}/send action.
+        if approval.action_type == "SEND_EMAIL":
+            return ApprovalRequestRead.model_validate(approval)
+
+        # Non-email actions retain their existing approve-and-execute behaviour.
+        # DRAFT_EMAIL execution creates a Gmail draft; it does not send it.
         result = await ApprovalService.execute_approved_action(
             session=session,
             user_id=current_user.id,
@@ -200,6 +207,81 @@ async def approve_and_execute_approval(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Approval failed due to an internal error. Check the approval record and server logs.",
+        )
+
+
+@router.post(
+    "/{approval_id}/send",
+    response_model=ApprovalExecutionResult,
+    summary="Explicitly Send Approved Email",
+    description="Execute an already-approved SEND_EMAIL request. This explicit action initiates email delivery.",
+    responses={
+        200: {"description": "Email send execution result returned."},
+        400: {"description": "Request is not an approved SEND_EMAIL action or execution failed."},
+        404: {"description": "Approval request not found."},
+        409: {"description": "Send outcome is ambiguous or payload integrity failed."},
+    },
+)
+async def send_approved_email(
+    approval_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Send an email only after a separate, explicit user send action."""
+    try:
+        approval = await ApprovalService.get_request(
+            session=session,
+            user_id=current_user.id,
+            request_id=approval_id,
+        )
+        if not approval:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval request not found.")
+        if approval.action_type != "SEND_EMAIL":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only SEND_EMAIL approvals can be sent through this endpoint.",
+            )
+        if approval.status != ApprovalStatus.APPROVED.value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Email must be approved before sending (current status: {approval.status}).",
+            )
+
+        result = await ApprovalService.execute_approved_action(
+            session=session,
+            user_id=current_user.id,
+            request_id=approval_id,
+        )
+        if result.status == ApprovalStatus.FAILED:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Email send failed: {result.error_message}",
+            )
+        return result
+
+    except ApprovalNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval request not found.")
+    except InvalidStateTransitionError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except LegacyActionTypeError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except PayloadTamperedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except AmbiguousSendOutcomeError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception:
+        import logging
+        logging.getLogger("ai_chief_of_staff.approvals_api").exception(
+            "Unexpected email send failure for approval %s (user %s)",
+            approval_id,
+            current_user.id,
+        )
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Email send failed due to an internal error. Check the approval record before taking further action.",
         )
 
 

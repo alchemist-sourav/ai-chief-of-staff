@@ -541,42 +541,45 @@ class GmailService:
                 id=email_id,
                 format="full",
             ).execute()
-
-            payload = msg_data.get("payload", {})
-            headers = payload.get("headers", [])
-            header_dict = {h["name"]: h["value"] for h in headers}
-
-            body, body_html = self._extract_message_bodies(payload)
-
-            # Parse date
-            date_str = ""
-            for h in headers:
-                if h["name"].lower() == "date":
-                    date_str = h["value"]
-                    break
-            parsed_date = self._parse_message_date(date_str)
-
-            return {
-                "id": msg_data.get("id"),
-                "thread_id": msg_data.get("threadId"),
-                "subject": header_dict.get("Subject", ""),
-                "sender": header_dict.get("From", ""),
-                "recipient": header_dict.get("To", ""),
-                "cc": header_dict.get("Cc", ""),
-                "date": parsed_date,
-                "date_raw": date_str,
-                "body": body,
-                "body_html": body_html,
-                "labels": msg_data.get("labelIds", []),
-                "snippet": msg_data.get("snippet", ""),
-            }
-
         except HttpError as e:
+            status_code = getattr(getattr(e, "resp", None), "status", None) or getattr(e, "status_code", None)
+            if status_code == 404:
+                logger.warning(f"User {self.user_id}: Gmail message {email_id} not found (404)")
+                return None
             logger.error(f"Gmail API error reading email {email_id} for user {self.user_id}: {e}")
             raise
         except Exception as e:
             logger.error(f"Unexpected error reading email {email_id} for user {self.user_id}: {e}")
             raise
+
+        payload = msg_data.get("payload", {})
+        headers = payload.get("headers", [])
+        header_dict = {h["name"]: h["value"] for h in headers}
+
+        body, body_html = self._extract_message_bodies(payload)
+
+        # Parse date
+        date_str = ""
+        for h in headers:
+            if h["name"].lower() == "date":
+                date_str = h["value"]
+                break
+        parsed_date = self._parse_message_date(date_str)
+
+        return {
+            "id": msg_data.get("id"),
+            "thread_id": msg_data.get("threadId"),
+            "subject": header_dict.get("Subject", ""),
+            "sender": header_dict.get("From", ""),
+            "recipient": header_dict.get("To", ""),
+            "cc": header_dict.get("Cc", ""),
+            "date": parsed_date,
+            "date_raw": date_str,
+            "body": body,
+            "body_html": body_html,
+            "labels": msg_data.get("labelIds", []),
+            "snippet": msg_data.get("snippet", ""),
+        }
 
     async def send_email(
         self,
@@ -972,6 +975,7 @@ class GmailService:
             # fixed slice here would silently drop messages beyond the slice
             # while still advancing the cursor.
             processed = 0
+            skipped = 0
             errors = 0
 
             for msg_id in sorted(new_message_ids):
@@ -979,13 +983,16 @@ class GmailService:
                     stored = await self._fetch_and_store_email(msg_id)
                     if stored:
                         processed += 1
+                    else:
+                        skipped += 1
+                    # stored == False means either already present or 404 skipped
+                    # — neither is an error, so do not increment errors.
                 except Exception as e:
                     logger.error(f"Failed to process email {msg_id}: {e}")
                     errors += 1
 
-            # Update sync state. Only advance the cursor when every message was
-            # handled successfully and the entire history window was read;
-            # otherwise leave it in place so pending changes are retried.
+            # Update sync state. Advance the cursor when no real errors occurred.
+            # Skipped (404/missing) messages do not block cursor advancement.
             if errors == 0 and not history_truncated:
                 await self.update_sync_state(
                     session=session,
@@ -1008,6 +1015,7 @@ class GmailService:
             return {
                 "status": "completed" if errors == 0 and not history_truncated else "partial",
                 "new_emails": processed,
+                "skipped": skipped,
                 "errors": errors,
                 "history_truncated": history_truncated,
                 "last_history_id": (
@@ -1086,8 +1094,8 @@ class GmailService:
         """Fetch a single email from Gmail and store it.
 
         Returns True when a new email row was stored, False when the message
-        was already present. Raises if the message could not be fetched so the
-        caller can avoid advancing the history cursor past it.
+        was already present or was confirmed missing (Gmail 404). Raises on
+        non-404 errors so the caller can decide whether to advance the cursor.
         """
         from app.models.email import Email
         
@@ -1107,11 +1115,29 @@ class GmailService:
                 raise RuntimeError(f"Gmail not connected for user {self.user_id}")
             
             service = result["service"]
-            msg_data = service.users().messages().get(
-                userId="me",
-                id=msg_id,
-                format="full",
-            ).execute()
+            try:
+                msg_data = service.users().messages().get(
+                    userId="me",
+                    id=msg_id,
+                    format="full",
+                ).execute()
+            except HttpError as e:
+                status_code = getattr(getattr(e, "resp", None), "status", None) or getattr(e, "status_code", None)
+                if status_code == 404:
+                    # Message no longer exists in Gmail (deleted or expunged).
+                    # Treat as skipped, not a fatal error, so the cursor can
+                    # advance past it and it is not retried on every sync.
+                    logger.warning(
+                        f"User {self.user_id}: Gmail message {msg_id} not found (404); skipping"
+                    )
+                    return False
+                # 401/403 (auth), 429 (rate limit), 5xx (transient) are not
+                # deleted messages — propagate so the caller handles them.
+                logger.error(
+                    f"User {self.user_id}: Gmail API error fetching message {msg_id}: "
+                    f"status={status_code}, reason={e.reason}"
+                )
+                raise
             
             # Parse email
             payload = msg_data.get("payload", {})

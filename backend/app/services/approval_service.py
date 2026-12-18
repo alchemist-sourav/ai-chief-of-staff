@@ -3,7 +3,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Set
 from googleapiclient.errors import HttpError
-from sqlalchemy import select, func, and_
+from sqlalchemy import select, func, and_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.approval import ApprovalRequest, ApprovalStatus, compute_canonical_payload_hash
@@ -234,7 +234,21 @@ class ApprovalService:
         5. Handlers are strictly mapped from an explicit allowlist (no arbitrary code execution).
         6. If operation fails, state transitions to FAILED (never marked EXECUTED).
         """
-        approval = await ApprovalService.get_request(session, user_id, request_id)
+        # Lock the approval row while claiming execution. On PostgreSQL this
+        # serializes concurrent send requests: the second request observes the
+        # first request's EXECUTING/EXECUTED state after the lock is released.
+        claim_query = (
+            select(ApprovalRequest)
+            .where(
+                and_(
+                    ApprovalRequest.id == request_id,
+                    ApprovalRequest.user_id == user_id,
+                )
+            )
+            .with_for_update()
+        )
+        claim_result = await session.execute(claim_query)
+        approval = claim_result.scalars().first()
         if not approval:
             raise ApprovalNotFoundError(f"Approval request '{request_id}' not found.")
 
@@ -271,8 +285,25 @@ class ApprovalService:
             await session.commit()
             raise PayloadTamperedError(approval.error_message)
 
-        # 2. Transition state: APPROVED -> EXECUTING
-        approval.status = ApprovalStatus.EXECUTING.value
+        # 2. Atomically claim execution: only one request may transition
+        # APPROVED -> EXECUTING. The conditional UPDATE is the cross-database
+        # idempotency guard; row locks above add protection on PostgreSQL.
+        claim = await session.execute(
+            update(ApprovalRequest)
+            .where(
+                and_(
+                    ApprovalRequest.id == request_id,
+                    ApprovalRequest.user_id == user_id,
+                    ApprovalRequest.status == ApprovalStatus.APPROVED.value,
+                )
+            )
+            .values(status=ApprovalStatus.EXECUTING.value)
+        )
+        if claim.rowcount != 1:
+            await session.rollback()
+            raise InvalidStateTransitionError(
+                f"Approval request '{request_id}' was already claimed or is no longer approved."
+            )
         await session.commit()
         await session.refresh(approval)
 

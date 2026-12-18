@@ -1,6 +1,7 @@
 import json
 import logging
 from typing import Optional, List, Dict, Any
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -132,14 +133,18 @@ class AgentOrchestrator(GroqAIService):
 
             try:
                 logger.info(f"Agent turn step {step}/{MAX_ORCHESTRATION_STEPS} (model={model_to_use})")
-                completion = client.chat.completions.create(
-                    model=model_to_use,
-                    messages=messages,
-                    tools=tools if tools else None,
-                    tool_choice="auto" if tools else None,
-                    max_tokens=1024,
-                    temperature=0.2,
+                completion = await self._groq_request_with_retry(
+                    lambda: client.chat.completions.create(
+                        model=model_to_use,
+                        messages=messages,
+                        tools=tools if tools else None,
+                        tool_choice="auto" if tools else None,
+                        max_tokens=1024,
+                        temperature=0.2,
+                    )
                 )
+            except HTTPException:
+                raise
             except Exception as e:
                 raise self._handle_groq_exception(e)
 
