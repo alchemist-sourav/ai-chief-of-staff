@@ -262,6 +262,14 @@ class TestGmailAPIDiagnostics:
             mock_retrieve,
         )
 
+        async def mock_connect(self):
+            return None
+
+        monkeypatch.setattr(
+            "app.services.gmail_service.GmailService.connect",
+            mock_connect,
+        )
+
         response = await client.get("/api/v1/gmail/emails?max_results=5")
         # Token verification via connect() fails for invalid dummy token -> 403
         assert response.status_code == 403

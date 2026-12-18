@@ -355,7 +355,7 @@ export interface EmailDraft {
 }
 
 export interface SyncStatus {
-  status: 'syncing' | 'completed' | 'partial' | 'error' | 'no_changes' | 'never';
+  status: 'syncing' | 'completed' | 'partial' | 'error' | 'no_changes' | 'never' | 'rate_limited';
   last_history_id: string | null;
   last_sync_at: string | null;
   last_sync_status: string | null;
@@ -364,8 +364,9 @@ export interface SyncStatus {
 }
 
 export interface SyncResult {
-  status: 'completed' | 'partial' | 'error' | 'no_changes';
+  status: 'completed' | 'partial' | 'error' | 'no_changes' | 'rate_limited';
   new_emails: number;
+  skipped: number;
   errors: number;
   last_history_id: string | null;
   message?: string;

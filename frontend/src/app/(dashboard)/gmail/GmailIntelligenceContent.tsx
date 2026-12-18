@@ -261,7 +261,7 @@ export function GmailIntelligenceContent() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<{ status: string; lastSync: string | null; processed: number; errors: number } | null>(null);
+  const [syncStatus, setSyncStatus] = useState<{ status: string; lastSync: string | null; processed: number; errors: number; skipped: number } | null>(null);
   const [emails, setEmails] = useState<any[]>([]);
   const [classifications, setClassifications] = useState<Record<string, any>>({});
   const [selectedEmail, setSelectedEmail] = useState<{ email: any; classification: any } | null>(null);
@@ -316,6 +316,7 @@ export function GmailIntelligenceContent() {
         lastSync: status.last_sync_at,
         processed: status.emails_processed || 0,
         errors: status.last_sync_error ? 1 : 0,
+        skipped: 0,
       });
     } catch (error) {
       console.error('Failed to fetch sync status:', error);
@@ -346,10 +347,12 @@ export function GmailIntelligenceContent() {
     try {
       const result = await api.triggerSync();
       await Promise.all([fetchEmails(), fetchSyncStatus()]);
-      if (result.status === 'error' || result.status === 'partial') {
+      if (result.status === 'error' || result.status === 'rate_limited') {
         toast.warning(result.message || `Sync finished with ${result.errors} error(s)`);
+      } else if (result.status === 'partial') {
+        toast.warning(result.message || `Sync finished with ${result.errors} error(s), ${result.skipped} skipped`);
       } else {
-        toast.success(result.message || `Sync completed: ${result.new_emails} new email(s)`);
+        toast.success(result.message || `Sync completed: ${result.new_emails} new email(s), ${result.skipped} skipped`);
       }
     } catch (error: any) {
       console.error('Sync failed:', error);
@@ -606,9 +609,11 @@ export function GmailIntelligenceContent() {
           <Badge variant="outline" className={cn(
             syncStatus?.status === 'syncing'
               ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400'
-              : syncStatus?.status === 'error'
-                ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400'
-                : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400'
+              : syncStatus?.status === 'rate_limited'
+                ? 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400'
+                : syncStatus?.status === 'error'
+                  ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400'
+                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400'
           )}>
             {syncStatus?.status === 'syncing' ? (
               <>
@@ -619,6 +624,7 @@ export function GmailIntelligenceContent() {
                 Syncing
               </>
             ) : (
+              syncStatus?.status === 'rate_limited' ? 'Rate Limited' :
               syncStatus?.status === 'never' ? 'Not synced yet' :
               syncStatus?.status === 'error' ? 'Sync error' : 'Synced'
             )}
@@ -673,11 +679,16 @@ export function GmailIntelligenceContent() {
                 <p className="font-medium text-red-600">{syncStatus.errors || 0}</p>
               </div>
               <div className="p-4 rounded-lg bg-muted">
+                <p className="text-sm text-muted-foreground">Skipped</p>
+                <p className="font-medium text-amber-600">{syncStatus.skipped || 0}</p>
+              </div>
+              <div className="p-4 rounded-lg bg-muted">
                 <p className="text-sm text-muted-foreground">Status</p>
                 <Badge variant="outline" className={cn(
                   syncStatus.status === 'completed' && 'bg-emerald-100 text-emerald-800',
                   syncStatus.status === 'partial' && 'bg-amber-100 text-amber-800',
                   syncStatus.status === 'error' && 'bg-red-100 text-red-800',
+                  syncStatus.status === 'rate_limited' && 'bg-orange-100 text-orange-800',
                   'bg-slate-100 text-slate-800'
                 )}>
                   {syncStatus.status}
