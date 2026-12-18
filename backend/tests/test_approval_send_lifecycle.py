@@ -257,6 +257,9 @@ async def test_send_email_approval_does_not_send_until_explicit_send(
     """Approving a SEND_EMAIL request must not call Gmail; explicit /send does."""
     await _ensure_gmail(db_session, test_user)
     mock_service = _mock_gmail_send(monkeypatch)
+    # Clear the setup-time chained MagicMock call so assertions reflect only
+    # calls made by the endpoint under test.
+    mock_service.reset_mock()
 
     payload = {"to": "recipient@example.com", "subject": "Approval test", "body": "Hello"}
     approval = ApprovalRequest(
